@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "author": "Smart Greenhouse",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp2", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-lcd1602", "id": "lcd2", "top": -140, "left": 180, "attrs": { "pins": "i2c", "i2cAddress": "0x27" } },
+    { "type": "wokwi-buzzer", "id": "bz2", "top": 60, "left": 210, "attrs": { "volume": "0.5" } }
+  ],
+  "connections": [
+    [ "esp2:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp2:RX", "$serialMonitor:TX", "", [] ],
+    [ "bz2:2", "esp2:18", "yellow", [] ],
+    [ "bz2:1", "esp2:GND.2", "black", [] ],
+    [ "lcd2:SDA", "esp2:21", "yellow", [] ],
+    [ "lcd2:SCL", "esp2:22", "white", [] ],
+    [ "lcd2:VCC", "esp2:5V", "red", [] ],
+    [ "lcd2:GND", "esp2:GND.2", "black", [] ]
+  ]
+}

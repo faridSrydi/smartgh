@@ -1,0 +1,876 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Download,
+  Plug,
+  RefreshCw,
+  Send,
+  Square,
+  Terminal,
+  Trash2,
+  Unplug,
+  Upload,
+  Usb,
+  Wifi,
+  XCircle,
+} from "lucide-react";
+import { api } from "../api";
+import type {
+  ConnectionStatusResponse,
+  FirmwareJob,
+  FirmwareStatusResponse,
+} from "../types";
+
+export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
+  const [section, setSection] = useState<"connect" | "flash">("connect");
+  const [confirmClearDb, setConfirmClearDb] = useState(false);
+  const [clearingDb, setClearingDb] = useState(false);
+  const [connStatus, setConnStatus] = useState<ConnectionStatusResponse | null>(null);
+  const [status, setStatus] = useState<FirmwareStatusResponse | null>(null);
+  const [selectedPort, setSelectedPort] = useState<string>("");
+  const [selectedTarget, setSelectedTarget] = useState<
+    "esp32_1_water_dosing" | "esp32_2_pzem_electric"
+  >("esp32_1_water_dosing");
+  const [baud, setBaud] = useState<115200 | 460800>(460800);
+  const [uploadOffset, setUploadOffset] = useState<"0x0" | "0x10000">("0x0");
+  const [job, setJob] = useState<FirmwareJob | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [busyPort, setBusyPort] = useState<string | null>(null);
+  const [pushingCfg, setPushingCfg] = useState(false);
+  const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  // Wi-Fi / Mode Config form (disimpan ke NVS Preferences ESP32 tanpa compile ulang)
+  const [cfgMode, setCfgMode] = useState<"usb" | "wifi" | "auto">("auto");
+  const [cfgVia, setCfgVia] = useState<"usb" | "mqtt">("usb");
+  const [cfgPort, setCfgPort] = useState<string>("");
+  const [cfgNode, setCfgNode] = useState<"esp32_1" | "esp32_2">("esp32_1");
+  const [cfgSsid, setCfgSsid] = useState("");
+  const [cfgPass, setCfgPass] = useState("");
+  const [cfgHost, setCfgHost] = useState("");
+  const [cfgMqttPort, setCfgMqttPort] = useState(1883);
+
+  const logEndRef = useRef<HTMLDivElement | null>(null);
+
+  const loadAll = useCallback(async () => {
+    setScanning(true);
+    try {
+      const [fw, conn] = await Promise.all([
+        api.getFirmwareStatus(),
+        api.getConnectionsStatus(),
+      ]);
+      setStatus(fw);
+      setConnStatus(conn);
+      setJob(fw.job);
+
+      const firstPort = conn.ports[0]?.device || fw.ports[0]?.device || "";
+      setSelectedPort((prev) =>
+        prev && fw.ports.some((p) => p.device === prev) ? prev : firstPort
+      );
+      setCfgPort((prev) =>
+        prev && conn.ports.some((p) => p.device === prev) ? prev : firstPort
+      );
+      setCfgHost((prev) => prev || conn.lan_ips[0] || "192.168.1.50");
+      setCfgMqttPort(conn.mqtt_port || 1883);
+    } catch (err) {
+      setNotice({ type: "err", text: `Gagal memuat status perangkat: ${(err as Error).message}` });
+    } finally {
+      setScanning(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+    const id = window.setInterval(() => {
+      api.getConnectionsStatus().then(setConnStatus).catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [loadAll]);
+
+  // Poll live logs while flashing / probing
+  useEffect(() => {
+    if (!job || job.status !== "running") return;
+    const id = window.setInterval(async () => {
+      try {
+        const next = await api.getFirmwareJob();
+        setJob(next);
+        if (next.status !== "running") {
+          loadAll();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [job?.status, loadAll]);
+
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [job?.logs.length]);
+
+  const handleConnectUsb = async (port: string) => {
+    setBusyPort(port);
+    setNotice(null);
+    try {
+      await api.connectUsbPort(port, 115200);
+      setNotice({
+        type: "ok",
+        text: `Port ${port} terhubung! Data ESP32 #1 / #2 akan otomatis terdeteksi dalam beberapa detik.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    } finally {
+      setBusyPort(null);
+    }
+  };
+
+  const handleDisconnectUsb = async (port: string) => {
+    setBusyPort(port);
+    setNotice(null);
+    try {
+      await api.disconnectUsbPort(port);
+      setNotice({ type: "ok", text: `Koneksi USB ${port} diputuskan.` });
+      await loadAll();
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    } finally {
+      setBusyPort(null);
+    }
+  };
+
+  const handlePushConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPushingCfg(true);
+    setNotice(null);
+    try {
+      const res = await api.pushEspConfig({
+        mode: cfgMode,
+        wifi_ssid: cfgSsid,
+        wifi_pass: cfgPass,
+        mqtt_host: cfgHost,
+        mqtt_port: cfgMqttPort,
+        port: cfgVia === "usb" ? cfgPort : null,
+        target_node: cfgVia === "mqtt" ? cfgNode : null,
+      });
+      setNotice({
+        type: "ok",
+        text: res.ack
+          ? `Tersimpan permanen di ESP32 (${res.via})! Mode sekarang: ${String(res.ack.mode).toUpperCase()}.`
+          : res.note || `Pengaturan dikirim lewat ${res.via}.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    } finally {
+      setPushingCfg(false);
+    }
+  };
+
+  const handleProbe = async () => {
+    if (!selectedPort) {
+      setNotice({ type: "err", text: "Pilih port COM / USB terlebih dahulu." });
+      return;
+    }
+    setNotice(null);
+    try {
+      const next = await api.probeEsp32Port(selectedPort);
+      setJob(next);
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    }
+  };
+
+  const handleFlash = async () => {
+    if (!selectedPort) {
+      setNotice({ type: "err", text: "Pilih port COM / USB terlebih dahulu." });
+      return;
+    }
+    setNotice(null);
+    try {
+      const next = await api.flashFirmware({
+        target: selectedTarget,
+        port: selectedPort,
+        baud,
+        mode: "auto",
+      });
+      setJob(next);
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    }
+  };
+
+  const handleCancel = async () => {
+    try {
+      const next = await api.cancelFirmwareJob();
+      setJob(next);
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    }
+  };
+
+  const handleUploadBin = async (
+    targetId: "esp32_1_water_dosing" | "esp32_2_pzem_electric",
+    file: File | undefined
+  ) => {
+    if (!file) return;
+    setUploading(true);
+    setNotice(null);
+    try {
+      const res = await api.uploadFirmwareBin(targetId, file, uploadOffset);
+      setNotice({
+        type: "ok",
+        text: `File ${res.binary.filename} (${Math.round(res.binary.size_bytes / 1024)} KB, offset ${res.binary.flash_offset}) siap di-flash ke ${targetId}.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleClearAllDb = async () => {
+    setClearingDb(true);
+    setNotice(null);
+    try {
+      await api.resetDatabase();
+      setConfirmClearDb(false);
+      setNotice({
+        type: "ok",
+        text: "Semua data database berhasil dibersihkan (riwayat sensor, listrik, dosing, alarm, tanaman, dan siklus LCA kembali kosong).",
+      });
+      await loadAll();
+      onResetDb?.();
+    } catch (e) {
+      setNotice({ type: "err", text: `Gagal membersihkan database: ${(e as Error).message}` });
+    } finally {
+      setClearingDb(false);
+    }
+  };
+
+  const isRunning = job?.status === "running";
+
+  return (
+    <div className="space-y-6">
+      {/* Sub-tab Switcher: Koneksi USB & Wi-Fi | Install Firmware */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+          <button
+            onClick={() => setSection("connect")}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
+              section === "connect"
+                ? "bg-teal-700 text-white"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <Usb className="h-4 w-4" /> Koneksi Kabel USB & Wi-Fi
+          </button>
+          <button
+            onClick={() => setSection("flash")}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
+              section === "flash"
+                ? "bg-teal-700 text-white"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <Download className="h-4 w-4" /> Install Firmware (.bin)
+          </button>
+        </div>
+
+        <button
+          onClick={loadAll}
+          disabled={scanning || isRunning}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} /> Scan Ulang Port COM
+        </button>
+      </div>
+
+      {notice && (
+        <div
+          className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium ${
+            notice.type === "ok"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : "border-red-200 bg-red-50 text-red-800"
+          }`}
+        >
+          {notice.type === "ok" ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          ) : (
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+          )}
+          <span>{notice.text}</span>
+        </div>
+      )}
+
+      {/* ==================== SECTION 1: KONEKSI USB & WI-FI ==================== */}
+      {section === "connect" && (
+        <div className="space-y-6">
+          {/* Panel A: Live USB COM Port Connection */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Usb className="h-4 w-4 text-teal-700" /> Koneksi via Kabel Data USB (Port COM)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Colok ESP32 #1 dan/atau ESP32 #2 lewat kabel data USB, lalu klik <strong>Hubungkan</strong>. Sistem otomatis mengenali mana ESP32 #1 dan ESP32 #2.
+                </p>
+              </div>
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+                Terhubung: {connStatus?.connected_ports.length ?? 0} port
+              </span>
+            </div>
+
+            <div className="mt-4 space-y-2.5">
+              {!connStatus || connStatus.ports.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
+                  Belum ada port COM / USB terdeteksi. Colok kabel data ESP32 lalu klik <strong>Scan Ulang Port COM</strong>.
+                </div>
+              ) : (
+                connStatus.ports.map((p) => (
+                  <div
+                    key={p.device}
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
+                      p.connected
+                        ? "border-emerald-200 bg-emerald-50/70"
+                        : "border-slate-200 bg-slate-50/60"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-bold text-slate-900">
+                          {p.device}
+                        </span>
+                        {p.is_likely_esp32 && (
+                          <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-800">
+                            ESP32 / USB-UART
+                          </span>
+                        )}
+                        {p.node_id && (
+                          <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                            {p.node_id}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-xs text-slate-500">
+                        {p.description}
+                        {p.connected ? ` • Paket diterima: ${p.rx_count}` : ""}
+                      </div>
+                    </div>
+
+                    {p.connected ? (
+                      <button
+                        disabled={busyPort === p.device}
+                        onClick={() => handleDisconnectUsb(p.device)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        <Unplug className="h-3.5 w-3.5" /> Putuskan
+                      </button>
+                    ) : (
+                      <button
+                        disabled={busyPort === p.device}
+                        onClick={() => handleConnectUsb(p.device)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                      >
+                        <Plug className="h-3.5 w-3.5" /> Hubungkan USB
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Panel B: Wi-Fi & MQTT Server Info + Push Config to ESP32 NVS */}
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+              <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <Wifi className="h-4 w-4 text-teal-700" /> Alamat Server Wi-Fi (MQTT)
+              </h3>
+              <p className="text-xs text-slate-500">
+                ESP32 yang memakai mode <strong>Wi-Fi</strong> atau <strong>Auto</strong> mengirim data ke broker MQTT di server ini:
+              </p>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs">
+                  <span className="text-slate-500">Status Broker MQTT</span>
+                  <span
+                    className={`font-bold ${
+                      connStatus?.mqtt_connected ? "text-emerald-700" : "text-amber-700"
+                    }`}
+                  >
+                    {connStatus?.mqtt_connected ? `AKTIF (Port ${connStatus.mqtt_port})` : "OFFLINE"}
+                  </span>
+                </div>
+                <div className="rounded-xl bg-slate-50 p-3 text-xs">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    IP LAN Server (klik untuk isi otomatis):
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {(connStatus?.lan_ips || []).length === 0 ? (
+                      <span className="text-slate-400">Tidak terdeteksi</span>
+                    ) : (
+                      connStatus!.lan_ips.map((ip) => (
+                        <button
+                          key={ip}
+                          type="button"
+                          onClick={() => setCfgHost(ip)}
+                          className="rounded-lg border border-teal-200 bg-white px-2.5 py-1 font-mono text-xs font-bold text-teal-800 hover:bg-teal-50"
+                        >
+                          {ip}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 pt-3">
+                <div className="text-[11px] font-bold uppercase text-slate-500">Node Terdeteksi</div>
+                <div className="mt-2 space-y-1.5 text-xs">
+                  {(connStatus?.devices || []).length === 0 ? (
+                    <div className="text-slate-400">Belum ada ESP32 online.</div>
+                  ) : (
+                    connStatus!.devices.map((d) => (
+                      <div
+                        key={d.node_id}
+                        className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-1.5"
+                      >
+                        <span className="font-semibold text-slate-800">{d.node_id}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            d.online
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-red-100 text-red-700"
+                          }`}
+                        >
+                          {d.online ? `${d.transport} • ON` : "OFF"}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Push Wi-Fi / Mode Config Form */}
+            <form
+              onSubmit={handlePushConfig}
+              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4 lg:col-span-2"
+            >
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Atur Mode Koneksi (USB / Wi-Fi / Auto) ke ESP32 — Tanpa Compile Ulang
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Pengaturan disimpan permanen di memori flash (NVS) ESP32. Setelah disetel ke <strong>Wi-Fi</strong> atau <strong>Auto</strong>, kabel USB boleh dicabut dan ESP32 langsung kirim data lewat Wi-Fi.
+                </p>
+              </div>
+
+              {/* Mode Selector */}
+              <div className="grid gap-2 sm:grid-cols-3">
+                {[
+                  { id: "usb", label: "Kabel USB saja", desc: "Paling stabil, Wi-Fi dimatikan" },
+                  { id: "wifi", label: "Wi-Fi MQTT saja", desc: "Tanpa kabel data ke server" },
+                  { id: "auto", label: "Auto (USB + Wi-Fi)", desc: "Keduanya aktif bersamaan" },
+                ].map((m) => (
+                  <button
+                    type="button"
+                    key={m.id}
+                    onClick={() => setCfgMode(m.id as "usb" | "wifi" | "auto")}
+                    className={`rounded-xl border p-3 text-left transition ${
+                      cfgMode === m.id
+                        ? "border-teal-600 bg-teal-50 ring-2 ring-teal-200"
+                        : "border-slate-200 bg-white hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-900">{m.label}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500">{m.desc}</div>
+                  </button>
+                ))}
+              </div>
+
+              {/* Target delivery: via USB COM port or via MQTT */}
+              <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-600">Kirim Pengaturan Lewat</label>
+                  <select
+                    value={cfgVia}
+                    onChange={(e) => setCfgVia(e.target.value as "usb" | "mqtt")}
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-medium"
+                  >
+                    <option value="usb">Kabel USB (Port COM)</option>
+                    <option value="mqtt">Wi-Fi MQTT (Node sudah online)</option>
+                  </select>
+                </div>
+
+                {cfgVia === "usb" ? (
+                  <div>
+                    <label className="block font-semibold text-slate-600">Pilih Port COM ESP32</label>
+                    <select
+                      value={cfgPort}
+                      onChange={(e) => setCfgPort(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-medium"
+                    >
+                      {!connStatus || connStatus.ports.length === 0 ? (
+                        <option value="">Tidak ada port COM terdeteksi</option>
+                      ) : (
+                        connStatus.ports.map((p) => (
+                          <option key={p.device} value={p.device}>
+                            {p.device} — {p.node_id ? p.node_id.toUpperCase() : p.description}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-semibold text-slate-600">Pilih Node Target</label>
+                    <select
+                      value={cfgNode}
+                      onChange={(e) => setCfgNode(e.target.value as "esp32_1" | "esp32_2")}
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-medium"
+                    >
+                      <option value="esp32_1">ESP32 #1 (Kualitas Air & Dosing)</option>
+                      <option value="esp32_2">ESP32 #2 (Listrik AC PZEM)</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {/* Wi-Fi & MQTT fields (shown when wifi or auto) */}
+              {cfgMode !== "usb" && (
+                <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-600">Nama Wi-Fi (SSID) 2.4 GHz</label>
+                    <input
+                      required
+                      type="text"
+                      placeholder="Contoh: WiFi_Greenhouse"
+                      value={cfgSsid}
+                      onChange={(e) => setCfgSsid(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600">Password Wi-Fi</label>
+                    <input
+                      type="password"
+                      placeholder="Password Wi-Fi"
+                      value={cfgPass}
+                      onChange={(e) => setCfgPass(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600">IP Server MQTT (Laptop / Pi 5)</label>
+                    <input
+                      required
+                      type="text"
+                      placeholder="192.168.1.50"
+                      value={cfgHost}
+                      onChange={(e) => setCfgHost(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600">Port MQTT</label>
+                    <input
+                      required
+                      type="number"
+                      value={cfgMqttPort}
+                      onChange={(e) => setCfgMqttPort(Number(e.target.value))}
+                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={pushingCfg || (cfgVia === "usb" && !cfgPort)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:bg-slate-300"
+                >
+                  <Send className="h-4 w-4" />
+                  {pushingCfg ? "Mengirim..." : "Kirim & Simpan ke ESP32"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== SECTION 2: INSTALL FIRMWARE (.BIN) ==================== */}
+      {section === "flash" && (
+        <div className="space-y-6">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                  <Cpu className="h-5 w-5 text-teal-700" /> Installer Firmware ESP32 via Port COM
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Pilih Port COM, pilih ESP32 #1 atau #2, lalu klik Install. Jika port sedang terhubung di live monitor, sistem otomatis melepasnya dulu sebelum flashing.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <ToolBadge label="esptool" ok={Boolean(status?.tools.esptool_available)} />
+                <ToolBadge label="arduino-cli" ok={Boolean(status?.tools.arduino_cli_available)} />
+                <ToolBadge label="PlatformIO" ok={Boolean(status?.tools.pio_available)} />
+              </div>
+            </div>
+          </div>
+
+          {/* Step 1: Select COM Port */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+              <Usb className="h-4 w-4 text-teal-600" /> 1. Pilih Port COM / USB ESP32
+            </h3>
+            <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <select
+                value={selectedPort}
+                onChange={(e) => setSelectedPort(e.target.value)}
+                disabled={isRunning}
+                className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900"
+              >
+                {!status || status.ports.length === 0 ? (
+                  <option value="">Tidak ada port COM / USB terdeteksi</option>
+                ) : (
+                  status.ports.map((p) => (
+                    <option key={p.device} value={p.device}>
+                      {p.device} — {p.description} {p.is_likely_esp32 ? "★ (ESP32/USB-UART)" : ""}
+                    </option>
+                  ))
+                )}
+              </select>
+
+              <button
+                onClick={handleProbe}
+                disabled={!selectedPort || isRunning || !status?.tools.esptool_available}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-4 py-2.5 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+              >
+                <Cpu className="h-4 w-4" /> Cek Chip ESP32
+              </button>
+            </div>
+          </div>
+
+          {/* Step 2: Select Target Firmware */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-slate-800">2. Pilih Target Firmware</h3>
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <span>Offset upload kustom:</span>
+                <select
+                  value={uploadOffset}
+                  onChange={(e) => setUploadOffset(e.target.value as "0x0" | "0x10000")}
+                  className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
+                >
+                  <option value="0x0">0x0 (Merged .bin)</option>
+                  <option value="0x10000">0x10000 (App .bin)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-4 md:grid-cols-2">
+              {(status?.targets || []).map((t) => {
+                const active = selectedTarget === t.id;
+                return (
+                  <div
+                    key={t.id}
+                    onClick={() => setSelectedTarget(t.id)}
+                    className={`cursor-pointer rounded-2xl border p-4 transition ${
+                      active
+                        ? "border-teal-600 bg-teal-50/60 ring-2 ring-teal-200"
+                        : "border-slate-200 bg-white hover:border-slate-300"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-slate-900">{t.name}</div>
+                        <div className="text-[11px] text-slate-500">{t.board}</div>
+                      </div>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                          t.binary
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {t.binary ? "BIN SIAP" : "BELUM ADA .BIN"}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-xs text-slate-600">{t.description}</p>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                      <div className="text-[11px] text-slate-500">
+                        {t.binary
+                          ? `${t.binary.filename} • ${Math.round(t.binary.size_bytes / 1024)} KB • offset ${t.binary.flash_offset}`
+                          : "Belum ada file .bin"}
+                      </div>
+                      <label
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-teal-700" />
+                        {uploading ? "Mengunggah..." : "Ganti .bin"}
+                        <input
+                          type="file"
+                          accept=".bin"
+                          disabled={uploading || isRunning}
+                          className="hidden"
+                          onChange={(e) => handleUploadBin(t.id, e.target.files?.[0])}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Step 3: Flash + Progress + Console */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <h3 className="text-sm font-bold text-slate-800">3. Jalankan Instalasi</h3>
+                <select
+                  value={baud}
+                  onChange={(e) => setBaud(Number(e.target.value) as 115200 | 460800)}
+                  disabled={isRunning}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                >
+                  <option value={460800}>Baud 460800 (Cepat)</option>
+                  <option value={115200}>Baud 115200 (Stabil)</option>
+                </select>
+              </div>
+              <div className="flex gap-2">
+                {isRunning && (
+                  <button
+                    onClick={handleCancel}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-red-700"
+                  >
+                    <Square className="h-4 w-4" /> Batalkan
+                  </button>
+                )}
+                <button
+                  onClick={handleFlash}
+                  disabled={!selectedPort || isRunning}
+                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  <Download className="h-4 w-4" />
+                  {isRunning ? "Sedang Menginstall..." : "Install Firmware ke ESP32"}
+                </button>
+              </div>
+            </div>
+
+            {job && job.status !== "idle" && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span className="flex items-center gap-1.5">
+                    {job.status === "success" && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
+                    {job.status === "error" && <XCircle className="h-4 w-4 text-red-600" />}
+                    Status: <span className="uppercase">{job.status} {job.port ? `(${job.port})` : ""}</span>
+                  </span>
+                  <span>{job.progress}%</span>
+                </div>
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      job.status === "error"
+                        ? "bg-red-500"
+                        : job.status === "success"
+                        ? "bg-emerald-500"
+                        : "bg-teal-600"
+                    }`}
+                    style={{ width: `${job.progress}%` }}
+                  />
+                </div>
+                {job.error && <p className="text-xs font-medium text-red-700">{job.error}</p>}
+              </div>
+            )}
+
+            <div>
+              <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                <Terminal className="h-3.5 w-3.5" /> Log Output Flasher
+              </div>
+              <div className="h-56 overflow-y-auto rounded-xl bg-slate-950 p-3.5 font-mono text-[11px] leading-relaxed text-emerald-300">
+                {!job || job.logs.length === 0 ? (
+                  <div className="text-slate-500">
+                    Siap. Pilih port COM dan klik &quot;Cek Chip ESP32&quot; atau &quot;Install Firmware ke ESP32&quot;.
+                  </div>
+                ) : (
+                  job.logs.map((line, i) => (
+                    <div key={i} className="whitespace-pre-wrap break-all">
+                      {line}
+                    </div>
+                  ))
+                )}
+                <div ref={logEndRef} />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ==================== ZONA PEMELIHARAAN: BERSIHKAN DATABASE ==================== */}
+      <div className="rounded-2xl border border-red-200 bg-red-50/60 p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-bold text-red-900">
+              <Trash2 className="h-4 w-4 text-red-600" /> Bersihkan Semua Database
+            </h3>
+            <p className="mt-1 text-xs text-red-800/85">
+              Menghapus seluruh riwayat sensor, listrik, log dosing, alarm, tanaman, catatan pengamatan, dan siklus LCA untuk memulai ulang dari bersih.
+            </p>
+          </div>
+          {!confirmClearDb ? (
+            <button
+              type="button"
+              disabled={clearingDb}
+              onClick={() => setConfirmClearDb(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-red-700 disabled:opacity-50"
+            >
+              <Trash2 className="h-4 w-4" /> Bersihkan Semua DB
+            </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-red-900">Yakin hapus semua data?</span>
+              <button
+                type="button"
+                disabled={clearingDb}
+                onClick={handleClearAllDb}
+                className="rounded-xl bg-red-700 px-4 py-2 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-50"
+              >
+                {clearingDb ? "Membersihkan..." : "Ya, Hapus Semua"}
+              </button>
+              <button
+                type="button"
+                disabled={clearingDb}
+                onClick={() => setConfirmClearDb(false)}
+                className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ToolBadge({ label, ok }: { label: string; ok: boolean }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold ${
+        ok ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-500"
+      }`}
+    >
+      {ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+      {label}
+    </span>
+  );
+}

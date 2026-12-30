@@ -1,0 +1,12 @@
+{
+  "name": "smart-greenhouse-dev-mqtt-broker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lightweight local MQTT 3.1.1 broker for Windows development (use Eclipse Mosquitto on Raspberry Pi 5)",
+  "scripts": {
+    "start": "node dev-broker.js"
+  },
+  "dependencies": {
+    "aedes": "^0.51.3"
+  }
+}

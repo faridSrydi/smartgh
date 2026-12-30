@@ -1,0 +1,893 @@
+"""FastAPI application entrypoint — REST API, WebSocket realtime hub, CSV export, and React PWA host."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import logging
+import os
+import sqlite3
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Dict
+
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .auth import (
+    COOKIE_NAME,
+    SESSION_TTL_S,
+    create_session_token,
+    extract_token_from_request,
+    extract_token_from_websocket,
+    get_or_create_secret,
+    verify_credentials,
+    verify_session_token,
+)
+from .auto_dosing import AutoDosingController, evaluate_dosing_recommendation
+from .config import ALLOWED_PUMPS, DB_PATH, FRONTEND_DIST_DIR, MQTT_PORT, PUMP_GPIO, PUMP_LABELS
+from .database import Database
+from .firmware_flasher import (
+    FirmwareFlashManager,
+    detect_tools,
+    get_targets_status,
+    list_serial_ports,
+    save_uploaded_binary,
+)
+from .lca_dss import build_lca_dss_payload
+from .mqtt_service import MqttService
+from .safety import get_interlock_summary, validate_dosing_request
+from .schemas import (
+    AutoPermissionRequest,
+    CalibrationUpdate,
+    CultivationCycleCreate,
+    CultivationCycleUpdate,
+    DosingModeRequest,
+    EspConfigPushRequest,
+    FirmwareFlashRequest,
+    FirmwareProbeRequest,
+    LcaFactorsUpdate,
+    LoginRequest,
+    ManualDoseRequest,
+    OperatorNoteCreate,
+    PlantProfileCreate,
+    PlantProfileUpdate,
+    SafetySettingsUpdate,
+    SimulationControlRequest,
+    UsbConnectRequest,
+)
+from .serial_manager import SerialConnectionManager
+from .simulator import DummySimulator
+from .state import LiveState
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s [BACKEND] %(levelname)s: %(message)s",
+)
+
+
+def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: bool = True) -> FastAPI:
+    db = Database(db_path=db_path)
+    auth_secret = get_or_create_secret(db)
+    state = LiveState()
+    mqtt_svc = MqttService(db=db, state=state)
+    simulator = DummySimulator(mqtt_service=mqtt_svc, state=state)
+    auto_dosing = AutoDosingController(db=db, state=state, mqtt_svc=mqtt_svc, interval_s=5.0)
+    flasher = FirmwareFlashManager()
+    serial_mgr = SerialConnectionManager(mqtt_svc=mqtt_svc)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        state.bind_loop(asyncio.get_running_loop())
+        if start_mqtt:
+            mqtt_svc.start()
+        auto_dosing.start()
+        if os.getenv("AUTO_CONNECT_USB", "false").lower() == "true":
+            serial_mgr.start_auto_connect()
+        settings = db.get_settings()
+        if settings.get("simulation_enabled"):
+            simulator.configure(True, "normal")
+        yield
+        auto_dosing.stop()
+        serial_mgr.stop_auto_connect()
+        serial_mgr.disconnect_all()
+        simulator.configure(False)
+        if start_mqtt:
+            mqtt_svc.stop()
+
+    app = FastAPI(
+        title="Smart Greenhouse Local Server",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    PUBLIC_API_PATHS = {
+        "/api/health",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/me",
+    }
+
+    @app.middleware("http")
+    async def auth_guard(request: Request, call_next):
+        path = request.url.path
+        if (
+            require_auth
+            and path.startswith("/api/")
+            and path not in PUBLIC_API_PATHS
+            and request.method != "OPTIONS"
+        ):
+            token = extract_token_from_request(request)
+            user = verify_session_token(token, auth_secret)
+            if not user:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Silakan login terlebih dahulu."},
+                )
+        return await call_next(request)
+
+    # ---------- Authentication ----------
+    @app.post("/api/auth/login")
+    def auth_login(req: LoginRequest, response: Response):
+        if not verify_credentials(req.username, req.password):
+            raise HTTPException(status_code=401, detail="Username atau password salah.")
+        token = create_session_token(req.username.strip(), auth_secret)
+        response.set_cookie(
+            key=COOKIE_NAME,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            max_age=SESSION_TTL_S,
+            path="/",
+        )
+        return {"authenticated": True, "username": req.username.strip(), "token": token}
+
+    @app.post("/api/auth/logout")
+    def auth_logout(response: Response):
+        response.delete_cookie(key=COOKIE_NAME, path="/")
+        return {"authenticated": False}
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request):
+        if not require_auth:
+            return {"authenticated": True, "username": "admin"}
+        token = extract_token_from_request(request)
+        user = verify_session_token(token, auth_secret)
+        if not user:
+            return {"authenticated": False, "username": None}
+        return {"authenticated": True, "username": user}
+
+    # Expose internal handles for tests
+    app.state.db = db
+    app.state.live = state
+    app.state.mqtt = mqtt_svc
+    app.state.simulator = simulator
+    app.state.auto_dosing = auto_dosing
+
+    def build_snapshot() -> Dict[str, Any]:
+        is_sim = state.is_simulation_active()
+        profile = db.get_active_profile("tank_A", is_simulation=is_sim)
+        settings = db.get_settings()
+        return {
+            "mqtt_connected": state.mqtt_connected,
+            "is_simulation": is_sim,
+            "simulation_enabled": state.simulation_enabled,
+            "simulation_scenario": state.simulation_scenario,
+            "quality": state.latest_quality,
+            "flow": state.latest_flow,
+            "pzem": state.latest_pzem,
+            "quality_age_s": state.quality_age_s(),
+            "flow_age_s": state.flow_age_s(),
+            "pzem_age_s": state.pzem_age_s(),
+            "devices": db.get_devices(is_simulation=is_sim),
+            "pumps": [
+                {
+                    **state.pump_states[pid],
+                    "label": PUMP_LABELS[pid],
+                    "gpio": PUMP_GPIO[pid],
+                }
+                for pid in ALLOWED_PUMPS
+            ],
+            "active_profile": profile,
+            "interlocks": get_interlock_summary(db, state, profile, settings),
+            "dosing_recommendation": evaluate_dosing_recommendation(db, state, profile, settings),
+            "settings": settings,
+            "unacked_alarm_count": len(
+                db.get_alarms(limit=50, unacknowledged_only=True, is_simulation=is_sim)
+            ),
+        }
+
+    # ---------- Health & Live Snapshot ----------
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "mqtt_connected": state.mqtt_connected}
+
+    @app.post("/api/system/reset-db")
+    def reset_database():
+        simulator.configure(enabled=False, scenario="normal")
+        deleted = db.clear_all_data()
+        state.clear_live_data()
+        state.broadcast_threadsafe("snapshot", build_snapshot())
+        return {"cleared": True, "deleted": deleted}
+
+    @app.get("/api/snapshot")
+    def snapshot():
+        return build_snapshot()
+
+    @app.get("/api/history/sensors")
+    def sensor_history(limit: int = 120):
+        return {
+            "items": db.get_sensor_history(
+                limit=min(max(limit, 1), 1000),
+                is_simulation=state.is_simulation_active(),
+            )
+        }
+
+    @app.get("/api/history/pzem")
+    def pzem_history(limit: int = 120):
+        return {
+            "items": db.get_pzem_history(
+                limit=min(max(limit, 1), 1000),
+                is_simulation=state.is_simulation_active(),
+            )
+        }
+
+    # ---------- Dosing Control (Bab 7.5 & Bab 8) ----------
+    @app.get("/api/dosing/logs")
+    def dosing_logs(limit: int = 50):
+        return {
+            "items": db.get_dosing_logs(
+                limit=min(max(limit, 1), 500),
+                is_simulation=state.is_simulation_active(),
+            )
+        }
+
+    @app.post("/api/dosing/manual")
+    def manual_dose(req: ManualDoseRequest):
+        is_sim = state.is_simulation_active()
+        profile = db.get_active_profile("tank_A", is_simulation=is_sim)
+        settings = db.get_settings()
+        ok, reason, est_vol = validate_dosing_request(
+            db=db,
+            state=state,
+            profile=profile,
+            settings=settings,
+            pump_id=req.pump_id,
+            duration_ms=req.duration_ms,
+            trigger_mode="manual",
+        )
+        request_id = f"dose-{uuid.uuid4().hex[:8]}"
+        q = state.latest_quality or {}
+
+        if not ok:
+            db.insert_dosing_log(
+                {
+                    "request_id": request_id,
+                    "pump_id": req.pump_id,
+                    "action": "dose",
+                    "mode": profile["dosing_mode"] if profile else "monitoring_only",
+                    "duration_ms": req.duration_ms,
+                    "estimated_volume_ml": est_vol,
+                    "state": "rejected",
+                    "operator": req.operator,
+                    "reason": f"{req.reason} | {reason}",
+                    "ph_before": q.get("ph"),
+                    "tds_1_before": q.get("tds_1_ppm"),
+                    "tds_2_before": q.get("tds_2_ppm"),
+                    "is_simulation": is_sim,
+                }
+            )
+            raise HTTPException(status_code=400, detail=reason)
+
+        db.insert_dosing_log(
+            {
+                "request_id": request_id,
+                "pump_id": req.pump_id,
+                "action": "dose",
+                "mode": profile["dosing_mode"] if profile else "manual",
+                "duration_ms": req.duration_ms,
+                "estimated_volume_ml": est_vol,
+                "state": "requested",
+                "operator": req.operator,
+                "reason": req.reason,
+                "ph_before": q.get("ph"),
+                "tds_1_before": q.get("tds_1_ppm"),
+                "tds_2_before": q.get("tds_2_ppm"),
+                "is_simulation": is_sim,
+            }
+        )
+        bypass = bool(settings.get("bypass_all_interlocks", False))
+        mqtt_svc.publish_dosing_command(
+            {
+                "pump_id": req.pump_id,
+                "action": "dose",
+                "duration_ms": req.duration_ms,
+                "request_id": request_id,
+                "ignore_sensors": bypass,
+                "ignore_flow": bypass or (not bool(settings["require_flow_interlock"])),
+                "ignore_hourly_limit": bypass or (not bool(settings["require_hourly_limit"])),
+            }
+        )
+        return {
+            "accepted": True,
+            "request_id": request_id,
+            "pump_id": req.pump_id,
+            "duration_ms": req.duration_ms,
+            "estimated_volume_ml": est_vol,
+        }
+
+    @app.post("/api/dosing/approve-recommendation")
+    def approve_recommendation(operator: str = "operator"):
+        is_sim = state.is_simulation_active()
+        profile = db.get_active_profile("tank_A", is_simulation=is_sim)
+        settings = db.get_settings()
+        rec = evaluate_dosing_recommendation(db, state, profile, settings)
+        if rec["action"] != "dose" or not rec["pump_id"]:
+            raise HTTPException(status_code=400, detail=rec.get("blocked_reason") or rec["reason"])
+
+        ok, reason, est_vol = validate_dosing_request(
+            db=db,
+            state=state,
+            profile=profile,
+            settings=settings,
+            pump_id=rec["pump_id"],
+            duration_ms=int(rec["duration_ms"]),
+            trigger_mode="manual",
+        )
+        if not ok:
+            raise HTTPException(status_code=400, detail=reason)
+
+        request_id = f"semi-{uuid.uuid4().hex[:8]}"
+        q = state.latest_quality or {}
+        db.insert_dosing_log(
+            {
+                "request_id": request_id,
+                "pump_id": rec["pump_id"],
+                "action": "dose",
+                "mode": profile["dosing_mode"] if profile else "semi_auto",
+                "duration_ms": int(rec["duration_ms"]),
+                "estimated_volume_ml": est_vol,
+                "state": "requested",
+                "operator": operator,
+                "reason": f"[Semi-Auto] {rec['reason']}",
+                "ph_before": q.get("ph"),
+                "tds_1_before": q.get("tds_1_ppm"),
+                "tds_2_before": q.get("tds_2_ppm"),
+                "is_simulation": is_sim,
+            }
+        )
+        bypass = bool(settings.get("bypass_all_interlocks", False))
+        mqtt_svc.publish_dosing_command(
+            {
+                "pump_id": rec["pump_id"],
+                "action": "dose",
+                "duration_ms": int(rec["duration_ms"]),
+                "request_id": request_id,
+                "ignore_sensors": bypass,
+                "ignore_flow": bypass or (not bool(settings["require_flow_interlock"])),
+                "ignore_hourly_limit": bypass or (not bool(settings["require_hourly_limit"])),
+            }
+        )
+        return {
+            "accepted": True,
+            "request_id": request_id,
+            "pump_id": rec["pump_id"],
+            "duration_ms": int(rec["duration_ms"]),
+            "estimated_volume_ml": est_vol,
+            "reason": rec["reason"],
+        }
+
+    @app.post("/api/dosing/stop-all")
+    def stop_all(operator: str = "operator"):
+        request_id = f"stop-{uuid.uuid4().hex[:8]}"
+        q = state.latest_quality or {}
+        db.insert_dosing_log(
+            {
+                "request_id": request_id,
+                "pump_id": "all",
+                "action": "stop_all",
+                "mode": "emergency",
+                "duration_ms": 0,
+                "estimated_volume_ml": 0.0,
+                "state": "stopped",
+                "operator": operator,
+                "reason": "Tombol STOP ALL ditekan",
+                "ph_before": q.get("ph"),
+                "tds_1_before": q.get("tds_1_ppm"),
+                "tds_2_before": q.get("tds_2_ppm"),
+                "is_simulation": state.is_simulation_active(),
+            }
+        )
+        mqtt_svc.publish_dosing_command(
+            {
+                "pump_id": "all",
+                "action": "stop_all",
+                "duration_ms": 0,
+                "request_id": request_id,
+            }
+        )
+        for pid in ALLOWED_PUMPS:
+            state.pump_states[pid]["state"] = "stopped"
+            state.pump_states[pid]["message"] = "Dihentikan oleh STOP ALL"
+        state.broadcast_threadsafe("dosing_status", state.pump_states)
+        return {"stopped": True, "request_id": request_id}
+
+    @app.put("/api/dosing/mode")
+    def set_dosing_mode(req: DosingModeRequest):
+        profile = db.get_active_profile("tank_A", is_simulation=state.is_simulation_active())
+        if not profile:
+            raise HTTPException(status_code=404, detail="Belum ada profil tanaman aktif — tambahkan tanaman terlebih dahulu di menu Tanaman.")
+        if req.mode == "auto" and not profile["auto_dosing_permitted"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Aktifkan Dosing Permission di halaman Plant Profile terlebih dahulu sebelum masuk mode Otomatis.",
+            )
+        updated = db.update_profile(
+            profile["profile_id"],
+            {"dosing_mode": req.mode},
+            actor=req.actor,
+            action="change_dosing_mode",
+        )
+        state.broadcast_threadsafe("profile_updated", updated or {})
+        return updated
+
+    @app.put("/api/dosing/auto-permission")
+    def set_auto_permission(req: AutoPermissionRequest):
+        profile = db.get_active_profile("tank_A", is_simulation=state.is_simulation_active())
+        if not profile:
+            raise HTTPException(status_code=404, detail="Profil aktif tidak ditemukan")
+        updates: Dict[str, Any] = {"auto_dosing_permitted": req.permitted}
+        if not req.permitted and profile["dosing_mode"] == "auto":
+            updates["dosing_mode"] = "manual"
+        updated = db.update_profile(
+            profile["profile_id"],
+            updates,
+            actor=req.actor,
+            action="toggle_auto_permission",
+        )
+        state.broadcast_threadsafe("profile_updated", updated or {})
+        return updated
+
+    # ---------- Plant Profile Management (Bab 7.7) ----------
+    @app.get("/api/profiles")
+    def list_profiles():
+        return {"items": db.list_profiles(is_simulation=state.is_simulation_active())}
+
+    @app.get("/api/profiles/history")
+    def profile_history(limit: int = 50):
+        return {"items": db.get_profile_history(limit=limit, is_simulation=state.is_simulation_active())}
+
+    @app.post("/api/profiles", status_code=201)
+    def create_profile(req: PlantProfileCreate):
+        try:
+            created = db.create_profile(
+                req.model_dump(exclude={"actor"}),
+                actor=req.actor,
+                is_simulation=state.is_simulation_active(),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail=f"profile_id '{req.profile_id}' sudah ada.")
+        state.broadcast_threadsafe("profile_updated", created)
+        return created
+
+    @app.put("/api/profiles/{profile_id}")
+    def update_profile(profile_id: str, req: PlantProfileUpdate):
+        existing = db.get_profile(profile_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Profil tidak ditemukan")
+        updates = req.model_dump(exclude_none=True, exclude={"actor"})
+        ph_min = updates.get("ph_min", existing["ph_min"])
+        ph_max = updates.get("ph_max", existing["ph_max"])
+        tds_min = updates.get("tds_min", existing["tds_min"])
+        tds_max = updates.get("tds_max", existing["tds_max"])
+        if ph_min >= ph_max:
+            raise HTTPException(status_code=400, detail="ph_min harus lebih kecil dari ph_max")
+        if tds_min >= tds_max:
+            raise HTTPException(status_code=400, detail="tds_min harus lebih kecil dari tds_max")
+        action = "change_stage" if "stage" in updates and updates["stage"] != existing["stage"] else "update_profile"
+        updated = db.update_profile(profile_id, updates, actor=req.actor, action=action)
+        state.broadcast_threadsafe("profile_updated", updated or {})
+        return updated
+
+    @app.post("/api/profiles/{profile_id}/activate")
+    def activate_profile(profile_id: str, actor: str = "operator"):
+        updated = db.activate_profile(profile_id, actor=actor)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Profil tidak ditemukan")
+        state.broadcast_threadsafe("profile_updated", updated)
+        return updated
+
+    @app.delete("/api/profiles/{profile_id}")
+    def delete_profile(profile_id: str, actor: str = "operator"):
+        if not db.delete_profile(profile_id, actor=actor):
+            raise HTTPException(status_code=404, detail="Profil tidak ditemukan")
+        state.broadcast_threadsafe("profile_updated", {"deleted": profile_id})
+        return {"deleted": True, "profile_id": profile_id}
+
+    # ---------- Calibrations ----------
+    @app.get("/api/calibrations")
+    def list_calibrations():
+        return {"items": db.get_calibrations()}
+
+    @app.put("/api/calibrations/{sensor_key}")
+    def update_calibration(sensor_key: str, req: CalibrationUpdate):
+        updated = db.update_calibration(sensor_key, req.model_dump(exclude_none=True))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Sensor/aktuator tidak ditemukan")
+        return updated
+
+    # ---------- Safety Settings ----------
+    @app.get("/api/settings")
+    def get_settings():
+        return db.get_settings()
+
+    @app.put("/api/settings")
+    def update_settings(req: SafetySettingsUpdate):
+        updates = req.model_dump(exclude_none=True)
+        return db.update_settings(updates)
+
+    # ---------- Alarms ----------
+    @app.get("/api/alarms")
+    def list_alarms(limit: int = 100, unacknowledged_only: bool = False):
+        return {
+            "items": db.get_alarms(
+                limit=limit,
+                unacknowledged_only=unacknowledged_only,
+                is_simulation=state.is_simulation_active(),
+            )
+        }
+
+    @app.post("/api/alarms/{alarm_id}/ack")
+    def ack_alarm(alarm_id: int):
+        if not db.acknowledge_alarm(alarm_id):
+            raise HTTPException(status_code=404, detail="Alarm tidak ditemukan")
+        return {"acknowledged": True, "id": alarm_id}
+
+    @app.post("/api/alarms/ack-all")
+    def ack_all_alarms():
+        count = db.acknowledge_all_alarms(is_simulation=state.is_simulation_active())
+        return {"acknowledged_count": count}
+
+    # ---------- Simulation Controls (Bab 10.2 & 15.5) ----------
+    @app.post("/api/simulation")
+    def control_simulation(req: SimulationControlRequest):
+        db.update_settings({"simulation_enabled": req.enabled})
+        simulator.configure(enabled=req.enabled, scenario=req.scenario)
+        state.broadcast_threadsafe("snapshot", build_snapshot())
+        return {"enabled": req.enabled, "scenario": req.scenario}
+
+    # ---------- LCA, Eco-Efficiency Index (EEI) & DSS ----------
+    @app.get("/api/lca/summary")
+    def lca_summary():
+        return build_lca_dss_payload(db=db, state=state)
+
+    @app.put("/api/lca/factors")
+    def update_lca_factors(req: LcaFactorsUpdate):
+        updates = req.model_dump(exclude_none=True)
+        return db.update_lca_factors(updates)
+
+    @app.post("/api/lca/cycles", status_code=201)
+    def create_cycle(req: CultivationCycleCreate):
+        try:
+            return db.create_cycle(req.model_dump(), is_simulation=state.is_simulation_active())
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail=f"cycle_id '{req.cycle_id}' sudah ada.")
+
+    @app.put("/api/lca/cycles/{cycle_id}")
+    def update_cycle(cycle_id: str, req: CultivationCycleUpdate):
+        updated = db.update_cycle(cycle_id, req.model_dump(exclude_none=True))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Siklus budidaya tidak ditemukan")
+        return updated
+
+    @app.post("/api/lca/cycles/{cycle_id}/activate")
+    def activate_cycle(cycle_id: str):
+        updated = db.activate_cycle(cycle_id)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Siklus budidaya tidak ditemukan")
+        return updated
+
+    @app.get("/api/export/lca_summary.csv")
+    def export_lca_csv():
+        payload = build_lca_dss_payload(db=db, state=state)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "cycle_id",
+                "name",
+                "phase_type",
+                "is_active",
+                "harvest_yield_kg",
+                "economic_value_idr",
+                "total_cost_idr",
+                "total_nutrient_ml",
+                "energy_kwh",
+                "water_l",
+                "emission_electricity_kg_co2e",
+                "emission_nutrients_kg_co2e",
+                "emission_water_kg_co2e",
+                "emission_fixed_kg_co2e",
+                "total_emission_kg_co2e",
+                "carbon_intensity_kg_co2e_per_kg",
+                "eei_score",
+                "eei_idr_per_kg_co2e",
+                "eei_category",
+                "bc_ratio",
+            ]
+        )
+        for c in payload["cycles"]:
+            em = c["emission_breakdown_kg_co2e"]
+            lci = c["lci"]
+            writer.writerow(
+                [
+                    c["cycle_id"],
+                    c["name"],
+                    c["phase_type"],
+                    c["is_active"],
+                    c["harvest_yield_kg"],
+                    c["economic_value_idr"],
+                    c["total_cost_idr"],
+                    c["total_nutrient_ml"],
+                    lci["energy_kwh"],
+                    lci["water_l"],
+                    em["electricity"],
+                    em["nutrients"],
+                    em["water"],
+                    em["fixed"],
+                    em["total"],
+                    c["carbon_intensity_kg_co2e_per_kg"],
+                    c["eei_score"],
+                    c["eei_idr_per_kg_co2e"],
+                    c["eei_category"],
+                    c["bc_ratio"],
+                ]
+            )
+        buf.seek(0)
+        return StreamingResponse(
+            iter([buf.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=smart_greenhouse_lca_eei.csv"},
+        )
+
+    # ---------- Operator Notes & Research CSV Export (Bab 15.6) ----------
+    @app.get("/api/notes")
+    def list_notes(limit: int = 100):
+        return {"items": db.get_operator_notes(limit=limit, is_simulation=state.is_simulation_active())}
+
+    @app.post("/api/notes", status_code=201)
+    def create_note(req: OperatorNoteCreate):
+        is_sim = state.is_simulation_active()
+        profile = db.get_active_profile("tank_A", is_simulation=is_sim)
+        entry = db.add_operator_note(
+            {
+                "zone_id": profile["zone_id"] if profile else "tank_A",
+                "profile_id": profile["profile_id"] if profile else "",
+                "plant_stage": profile["stage"] if profile else "vegetatif",
+                "leaf_count": req.leaf_count,
+                "plant_height_cm": req.plant_height_cm,
+                "note": req.note,
+            },
+            is_simulation=is_sim,
+        )
+        return entry
+
+    @app.get("/api/export/research.csv")
+    def export_research_csv():
+        is_sim = state.is_simulation_active()
+        profile = db.get_active_profile("tank_A", is_simulation=is_sim) or {}
+        cals = {c["sensor_key"]: c for c in db.get_calibrations()}
+        tds1_scale = cals.get("tds_1", {}).get("scale", 500)
+        tds2_scale = cals.get("tds_2", {}).get("scale", 500)
+        readings = db.get_sensor_history(limit=5000, is_simulation=is_sim)
+        devices = {d["node_id"]: d for d in db.get_devices(is_simulation=is_sim)}
+        esp1_status = "online" if devices.get("esp32_1", {}).get("online") else "offline"
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "timestamp",
+                "zone_id",
+                "profile_id",
+                "plant_stage",
+                "pH",
+                "TDS_1_ppm",
+                "TDS_2_ppm",
+                "TDS_1_scale",
+                "TDS_2_scale",
+                "air_temp_c",
+                "air_humidity_rh",
+                "flow_l_min",
+                "dosing_mode",
+                "device_status",
+                "is_simulation",
+            ]
+        )
+        for r in readings:
+            writer.writerow(
+                [
+                    r["timestamp"],
+                    r["zone_id"],
+                    profile.get("profile_id", ""),
+                    profile.get("stage", ""),
+                    r["ph"],
+                    r["tds_1_ppm"],
+                    r["tds_2_ppm"],
+                    tds1_scale,
+                    tds2_scale,
+                    r["air_temp_c"],
+                    r["air_humidity_rh"],
+                    r["flow_l_min"],
+                    profile.get("dosing_mode", "monitoring_only"),
+                    esp1_status,
+                    bool(r["is_simulation"]),
+                ]
+            )
+        buf.seek(0)
+        return StreamingResponse(
+            iter([buf.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=smart_greenhouse_research.csv"},
+        )
+
+    # ---------- Web ESP32 Firmware Flasher (COM Port) ----------
+    @app.get("/api/firmware/status")
+    def firmware_status():
+        return {
+            "tools": detect_tools(),
+            "targets": get_targets_status(),
+            "ports": list_serial_ports(),
+            "job": flasher.job,
+        }
+
+    @app.get("/api/firmware/ports")
+    def firmware_ports():
+        return {"ports": list_serial_ports()}
+
+    @app.get("/api/firmware/job")
+    def firmware_job():
+        return flasher.job
+
+    @app.post("/api/firmware/upload/{target_id}")
+    async def firmware_upload(
+        target_id: str,
+        request: Request,
+        filename: str = "firmware.bin",
+        flash_offset: str = "0x0",
+    ):
+        raw = await request.body()
+        try:
+            saved = save_uploaded_binary(
+                target_id=target_id,
+                filename=filename,
+                raw_bytes=raw,
+                flash_offset=flash_offset,
+            )
+            return {"uploaded": True, "target": target_id, "binary": saved}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/firmware/probe")
+    async def firmware_probe(req: FirmwareProbeRequest):
+        # Auto-release USB live monitor on the same COM port so esptool never fails with Port Busy
+        serial_mgr.pause_port_auto_connect(req.port)
+        serial_mgr.disconnect_port(req.port)
+        try:
+            return await flasher.start_probe(req.port)
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/firmware/flash")
+    async def firmware_flash(req: FirmwareFlashRequest):
+        # Auto-release USB live monitor on the same COM port before flashing
+        serial_mgr.pause_port_auto_connect(req.port)
+        serial_mgr.disconnect_port(req.port)
+        try:
+            return await flasher.start_flash(
+                target_id=req.target,
+                port=req.port,
+                baud=req.baud,
+                mode=req.mode,
+                flash_offset=req.flash_offset,
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/firmware/cancel")
+    async def firmware_cancel():
+        return await flasher.cancel()
+
+    # ---------- Koneksi USB Serial & Wi-Fi MQTT Manager ----------
+    @app.get("/api/connections/status")
+    def connections_status():
+        st = serial_mgr.get_status()
+        return {
+            **st,
+            "mqtt_connected": state.mqtt_connected,
+            "mqtt_port": MQTT_PORT,
+            "devices": db.get_devices(is_simulation=False),
+        }
+
+    @app.post("/api/connections/usb/connect")
+    def usb_connect(req: UsbConnectRequest):
+        try:
+            return serial_mgr.connect_port(req.port, req.baud)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/connections/usb/disconnect")
+    def usb_disconnect(req: UsbConnectRequest):
+        serial_mgr.pause_port_auto_connect(req.port)
+        disconnected = serial_mgr.disconnect_port(req.port)
+        return {"disconnected": disconnected, "port": req.port}
+
+    @app.post("/api/connections/esp-config")
+    def push_esp_config(req: EspConfigPushRequest):
+        if req.mode in ("wifi", "auto") and (not req.wifi_ssid.strip() or not req.mqtt_host.strip()):
+            raise HTTPException(
+                status_code=400,
+                detail="Nama Wi-Fi (SSID) dan IP Server MQTT wajib diisi untuk mode Wi-Fi / Auto.",
+            )
+        try:
+            return serial_mgr.push_esp_config(
+                mode=req.mode,
+                wifi_ssid=req.wifi_ssid.strip(),
+                wifi_pass=req.wifi_pass,
+                mqtt_host=req.mqtt_host.strip(),
+                mqtt_port=req.mqtt_port,
+                port=req.port,
+                target_node=req.target_node,
+            )
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    # ---------- WebSocket Realtime Hub ----------
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket):
+        if require_auth:
+            token = extract_token_from_websocket(ws)
+            if not verify_session_token(token, auth_secret):
+                await ws.close(code=1008)
+                return
+        await ws.accept()
+        state.ws_clients.add(ws)
+        try:
+            await ws.send_json({"type": "snapshot", "data": build_snapshot()})
+            while True:
+                # Keep connection alive; ignore client pings
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            state.ws_clients.discard(ws)
+        except Exception:
+            state.ws_clients.discard(ws)
+
+    # ---------- Serve Built React PWA Frontend ----------
+    if FRONTEND_DIST_DIR.exists() and (FRONTEND_DIST_DIR / "index.html").exists():
+        assets_dir = FRONTEND_DIST_DIR / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/{full_path:path}")
+        def serve_spa(full_path: str):
+            candidate = FRONTEND_DIST_DIR / full_path
+            if full_path and candidate.is_file():
+                return FileResponse(str(candidate))
+            return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+
+    return app
+
+
+app = create_app()

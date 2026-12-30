@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Smart Greenhouse Kiosk App
+Comment=Buka Dashboard Smart Greenhouse fullscreen di layar Raspberry Pi 5
+Exec=sh -c "sleep 6 && (chromium-browser --kiosk --app=http://localhost:8000 --noerrdialogs --disable-infobars --check-for-update-interval=31536000 || chromium --kiosk --app=http://localhost:8000 --noerrdialogs --disable-infobars)"
+X-GNOME-Autostart-enabled=true

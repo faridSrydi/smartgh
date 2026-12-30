@@ -1,0 +1,27 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { --line:#e3e7e5; --ease:cubic-bezier(.22,1,.36,1); }
+html { font-size:15px; }
+body { font-family:"Manrope Variable",system-ui,sans-serif; background:#f1f3f2; line-height:1.55; }
+.lucide { stroke-width:1.75; flex-shrink:0; }
+.uppercase { text-transform:capitalize; letter-spacing:0; }
+main .rounded-2xl.border { border-color:var(--line); box-shadow:0 1px 2px rgb(16 60 52/.04); transition:border-color .25s,box-shadow .25s,transform .25s var(--ease); }
+main .cursor-pointer.rounded-2xl:hover { border-color:#99d5cb; box-shadow:0 10px 24px -14px rgb(15 118 110/.35); transform:translateY(-2px); }
+button,input,select,textarea { transition:background-color .2s,border-color .2s,color .2s,transform .15s; }
+button:active { transform:scale(.97); }
+:focus-visible { outline:2px solid #0f766e; outline-offset:2px; }
+input,select,textarea { max-width:100%; }
+.page { animation:in .35s var(--ease) both; }
+@keyframes in { from { opacity:0; transform:translateY(6px) } }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important } }
+::-webkit-scrollbar { width:6px; height:6px }
+::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:99px }
+main .rounded-2xl { border-radius:22px }
+main .rounded-2xl.border { box-shadow:0 1px 3px rgb(15 42 34/.06) }
+main .rounded-xl { border-radius:14px }
+main table th { font-size:12px; font-weight:600; color:#64706b }
+main tbody tr:hover { background:#f6f8f7 }
+main input, main select, main textarea { border-radius:12px }
+.fill { transition:left .6s var(--ease) }
