@@ -13,7 +13,7 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUN_USER="${SUDO_USER:-$USER}"
 DOMAIN="${DOMAIN:-smartgh.web.id}"
 CF_TUNNEL_TOKEN="${CF_TUNNEL_TOKEN:-eyJhIjoiNjA3ZjkwNTYzYjQyYWMxZDg0YzE0ZTIxYWJhYzVkNTAiLCJ0IjoiMzc5NzZkNTItYWJiOS00ZTJhLWIxMmUtMTNkYTViM2QwZmZhIiwicyI6IlkyTTVaR1l4TVRZdFl6UTJOeTAwTmpnekxXRTFNRGN0T1dKa09XWm1Oall3T1RZeiJ9}"
-CF_API_TOKEN="${CF_API_TOKEN:-}"
+CF_API_TOKEN="${CF_API_TOKEN:-cfut_OEymeKrpBgLoW1YD8wChr32jsl2XNV1whaghxrn8a57bddd7}"
 
 echo "============================================================"
 echo " Smart Greenhouse — 1-Command Installer (Raspberry Pi 5)"

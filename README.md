@@ -4,18 +4,15 @@
 
 ---
 
-## 1-Command Install di Raspberry Pi 5 (Zero-Prompt: Auto-Start + App Kiosk + Cloudflare Online & Offline)
+## 1-Command Install di Raspberry Pi 5 (Zero-Prompt: Auto-Start + App Kiosk + `https://smartgh.web.id` Online & Offline)
 
-Buka Terminal di **Raspberry Pi 5** (Raspberry Pi OS 64-bit) lalu jalankan **1 perintah ini saja** *(langsung terpasang semua termasuk `cloudflared` service tanpa perlu isi manual)*:
+Buka Terminal di **Raspberry Pi 5** (Raspberry Pi OS 64-bit) lalu jalankan **1 perintah ini saja** *(langsung memasang server lokal, MQTT, Kiosk App, Cloudflare Tunnel online, serta Caddy HTTPS + dnsmasq offline untuk `https://smartgh.web.id` tanpa perlu input manual)*:
 
 ```bash
 git clone https://github.com/faridSrydi/smartgh.git ~/smartgh && cd ~/smartgh && bash deploy/raspberry-pi/install.sh && sudo reboot
 ```
 
-*(Opsional)* Jika ingin `https://smartgh.web.id` juga terbuka saat **Wi-Fi lokal offline** tanpa `:8000` (Caddy HTTPS + dnsmasq):
-```bash
-git clone https://github.com/faridSrydi/smartgh.git ~/smartgh && cd ~/smartgh && CF_API_TOKEN="<TOKEN_DNS_CLOUDFLARE>" bash deploy/raspberry-pi/install.sh && sudo reboot
-```
+> **1 langkah di Router Wi-Fi lokal (agar `https://smartgh.web.id` juga jalan saat internet mati):** atur **Primary DNS** di menu DHCP Router ke **IP lokal Raspberry Pi 5** *(kosongkan Secondary DNS)*.
 
 ### Apa yang Otomatis Terpasang & Langsung Hidup Setelah Reboot?
 1. **Server Lokal & MQTT Auto-Start (`systemd`):** Mosquitto MQTT + FastAPI + SQLite + Auto-Dosing Engine + **USB Auto-Connect ESP32** langsung berjalan di background setiap Raspberry Pi 5 menyala.
