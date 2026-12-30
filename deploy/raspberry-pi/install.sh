@@ -79,19 +79,20 @@ if [[ -n "$CF_TUNNEL_TOKEN" ]]; then
   echo "Cloudflare Tunnel AKTIF -> https://${DOMAIN} otomatis online saat internet tersambung."
 fi
 
-echo "=== [8/8] Setup Akses Offline ${DOMAIN} (opsional jika CF_API_TOKEN diisi) ==="
-if [[ -n "$CF_API_TOKEN" || "${SETUP_OFFLINE_DOMAIN:-n}" == "y" ]]; then
-  sudo DOMAIN="$DOMAIN" CF_API_TOKEN="$CF_API_TOKEN" bash "$REPO_DIR/deploy/raspberry-pi/setup-smartgh-domain.sh"
-fi
+echo "=== [8/8] Pasang Akses Offline ${DOMAIN} (dnsmasq Split-DNS + Caddy Reverse Proxy) ==="
+sudo NONINTERACTIVE=1 DOMAIN="$DOMAIN" CF_API_TOKEN="$CF_API_TOKEN" bash "$REPO_DIR/deploy/raspberry-pi/setup-smartgh-domain.sh"
 
 LOCAL_IP="$(hostname -I | awk '{print $1}')"
 echo ""
 echo "============================================================"
 echo " INSTALASI SELESAI — SMART GREENHOUSE SIAP DIGUNAKAN!"
 echo " - Layar Pi 5 (Kiosk App) : http://localhost:8000"
-echo " - Wi-Fi Lokal (Offline)  : http://smartgh.local:8000 (atau http://${LOCAL_IP}:8000)"
-echo " - Akses Online           : https://${DOMAIN}"
+echo " - Online (Internet)      : https://${DOMAIN}"
+echo " - Offline (Wi-Fi Lokal)  : http://${DOMAIN} (atau https://${DOMAIN} jika CF_API_TOKEN diisi)"
+echo " - Cadangan Lokal         : http://smartgh.local:8000 (http://${LOCAL_IP}:8000)"
 echo " - Login Default          : username 'admin'"
 echo ""
-echo " Jalankan 'sudo reboot' agar akses USB ESP32 (dialout) & Kiosk App langsung aktif."
+echo " PENTING UNTUK OFFLINE '${DOMAIN}' DI HP:"
+echo " Atur Primary DNS di Router Wi-Fi lokal ke IP Pi 5: ${LOCAL_IP}"
+echo " lalu jalankan 'sudo reboot'."
 echo "============================================================"

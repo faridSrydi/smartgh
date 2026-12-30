@@ -12,6 +12,7 @@ DOMAIN="${DOMAIN:-smartgh.web.id}"
 DETECTED_IP="$(hostname -I | awk '{print $1}')"
 PI_IP="${PI_IP:-$DETECTED_IP}"
 CF_API_TOKEN="${CF_API_TOKEN:-}"
+NONINTERACTIVE="${NONINTERACTIVE:-0}"
 
 if [[ $EUID -ne 0 ]]; then
   echo "Harap jalankan dengan sudo: sudo bash $0"
@@ -19,17 +20,19 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 echo "============================================================"
-echo " Setup 1 Domain Online & Offline: https://${DOMAIN}"
+echo " Setup 1 Domain Online & Offline: ${DOMAIN} (${PI_IP})"
 echo "============================================================"
-read -r -p "IP lokal tetap Raspberry Pi 5 [${PI_IP}]: " INPUT_IP || true
-PI_IP="${INPUT_IP:-$PI_IP}"
+if [[ "$NONINTERACTIVE" != "1" && -t 0 ]]; then
+  read -r -p "IP lokal tetap Raspberry Pi 5 [${PI_IP}]: " INPUT_IP || true
+  PI_IP="${INPUT_IP:-$PI_IP}"
 
-if [[ -z "$CF_API_TOKEN" ]]; then
-  echo ""
-  echo "Untuk sertifikat HTTPS hijau (Let's Encrypt) yang tetap valid saat OFFLINE,"
-  echo "buat API Token di dash.cloudflare.com -> My Profile -> API Tokens -> Create Token"
-  echo "-> pilih template 'Edit zone DNS' -> pilih zone '${DOMAIN}'."
-  read -r -p "Tempel Cloudflare API Token (kosongkan jika sementara HTTP saja): " CF_API_TOKEN || true
+  if [[ -z "$CF_API_TOKEN" ]]; then
+    echo ""
+    echo "Untuk sertifikat HTTPS hijau (Let's Encrypt) yang tetap valid saat OFFLINE,"
+    echo "buat API Token di dash.cloudflare.com -> My Profile -> API Tokens -> Create Token"
+    echo "-> pilih template 'Edit zone DNS' -> pilih zone '${DOMAIN}'."
+    read -r -p "Tempel Cloudflare API Token (kosongkan untuk HTTP port 80 dulu): " CF_API_TOKEN || true
+  fi
 fi
 
 echo ""
