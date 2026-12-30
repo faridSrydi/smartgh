@@ -23,13 +23,26 @@ echo " User   : ${RUN_USER}"
 echo "============================================================"
 
 echo "=== [1/8] Install paket sistem (Mosquitto, Python3, Node.js, Chromium, curl) ==="
+# Pastikan hostname lokal terdaftar di /etc/hosts agar sudo tidak memunculkan warning
+CURR_HOST="$(hostname)"
+if ! grep -qE "\b${CURR_HOST}\b" /etc/hosts; then
+  echo "127.0.1.1 ${CURR_HOST}" | sudo tee -a /etc/hosts >/dev/null
+fi
+if ! grep -qE "\bsmartgh\b" /etc/hosts; then
+  echo "127.0.1.1 smartgh" | sudo tee -a /etc/hosts >/dev/null
+fi
+
 sudo apt-get update
 sudo apt-get install -y mosquitto mosquitto-clients python3-venv python3-pip nodejs npm curl ca-certificates
 sudo apt-get install -y chromium-browser 2>/dev/null || sudo apt-get install -y chromium || true
 
 echo "=== [2/8] Konfigurasi & jalankan Mosquitto MQTT Broker ==="
-sudo cp "$REPO_DIR/broker/mosquitto.conf" /etc/mosquitto/conf.d/smart-greenhouse.conf
-sudo systemctl enable --now mosquitto
+sudo tee /etc/mosquitto/conf.d/smart-greenhouse.conf >/dev/null <<'EOF'
+listener 1883 0.0.0.0
+allow_anonymous true
+EOF
+sudo systemctl enable mosquitto
+sudo systemctl restart mosquitto
 
 echo "=== [3/8] Setup Python venv (Backend + USB Auto-Connect + Web Flasher) ==="
 python3 -m venv "$REPO_DIR/.venv"
