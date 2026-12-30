@@ -4,18 +4,17 @@
 
 ---
 
-## 1-Command Install di Raspberry Pi 5 (Auto-Start + App Kiosk + Cloudflare Online & Offline)
+## 1-Command Install di Raspberry Pi 5 (Zero-Prompt: Auto-Start + App Kiosk + Cloudflare Online & Offline)
 
-Buka Terminal di **Raspberry Pi 5** (Raspberry Pi OS 64-bit) lalu jalankan **1 perintah ini**:
+Buka Terminal di **Raspberry Pi 5** (Raspberry Pi OS 64-bit) lalu jalankan **1 perintah ini saja** *(langsung terpasang semua termasuk `cloudflared` service tanpa perlu isi manual)*:
 
 ```bash
 git clone https://github.com/faridSrydi/smartgh.git ~/smartgh && cd ~/smartgh && bash deploy/raspberry-pi/install.sh && sudo reboot
 ```
 
-Atau **1 perintah otomatis penuh tanpa ditanya** *(langsung pasang token Cloudflare Tunnel & SSL lokal untuk akses online + offline `https://smartgh.web.id`)*:
-
+*(Opsional)* Jika ingin `https://smartgh.web.id` juga terbuka saat **Wi-Fi lokal offline** tanpa `:8000` (Caddy HTTPS + dnsmasq):
 ```bash
-git clone https://github.com/faridSrydi/smartgh.git ~/smartgh && cd ~/smartgh && CF_TUNNEL_TOKEN="<TOKEN_CLOUDFLARE_TUNNEL>" CF_API_TOKEN="<TOKEN_DNS_CLOUDFLARE>" bash deploy/raspberry-pi/install.sh && sudo reboot
+git clone https://github.com/faridSrydi/smartgh.git ~/smartgh && cd ~/smartgh && CF_API_TOKEN="<TOKEN_DNS_CLOUDFLARE>" bash deploy/raspberry-pi/install.sh && sudo reboot
 ```
 
 ### Apa yang Otomatis Terpasang & Langsung Hidup Setelah Reboot?

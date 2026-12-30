@@ -12,7 +12,7 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUN_USER="${SUDO_USER:-$USER}"
 DOMAIN="${DOMAIN:-smartgh.web.id}"
-CF_TUNNEL_TOKEN="${CF_TUNNEL_TOKEN:-}"
+CF_TUNNEL_TOKEN="${CF_TUNNEL_TOKEN:-eyJhIjoiNjA3ZjkwNTYzYjQyYWMxZDg0YzE0ZTIxYWJhYzVkNTAiLCJ0IjoiMzc5NzZkNTItYWJiOS00ZTJhLWIxMmUtMTNkYTViM2QwZmZhIiwicyI6IlkyTTVaR1l4TVRZdFl6UTJOeTAwTmpnekxXRTFNRGN0T1dKa09XWm1Oall3T1RZeiJ9}"
 CF_API_TOKEN="${CF_API_TOKEN:-}"
 
 echo "============================================================"
@@ -72,29 +72,15 @@ echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudf
 sudo apt-get update
 sudo apt-get install -y cloudflared
 
-if [[ -z "$CF_TUNNEL_TOKEN" && -t 0 ]]; then
-  echo ""
-  read -r -p "Masukkan Cloudflare Tunnel Token untuk ${DOMAIN} (Enter untuk lewati dulu): " CF_TUNNEL_TOKEN || true
-fi
-
 if [[ -n "$CF_TUNNEL_TOKEN" ]]; then
   sudo cloudflared service uninstall 2>/dev/null || true
   sudo cloudflared service install "$CF_TUNNEL_TOKEN"
   sudo systemctl enable --now cloudflared
   echo "Cloudflare Tunnel AKTIF -> https://${DOMAIN} otomatis online saat internet tersambung."
-else
-  echo "Melewati registrasi token cloudflared. Jalankan nanti: sudo cloudflared service install <TOKEN>"
 fi
 
-echo "=== [8/8] Setup Akses Offline https://${DOMAIN} (Split-DNS + Caddy Reverse Proxy) ==="
-SETUP_OFFLINE_DOMAIN="n"
-if [[ -n "$CF_API_TOKEN" ]]; then
-  SETUP_OFFLINE_DOMAIN="y"
-elif [[ -t 0 ]]; then
-  read -r -p "Aktifkan juga https://${DOMAIN} untuk akses OFFLINE di Wi-Fi lokal (dnsmasq + Caddy)? [y/N]: " SETUP_OFFLINE_DOMAIN || true
-fi
-
-if [[ "${SETUP_OFFLINE_DOMAIN,,}" == "y" ]]; then
+echo "=== [8/8] Setup Akses Offline ${DOMAIN} (opsional jika CF_API_TOKEN diisi) ==="
+if [[ -n "$CF_API_TOKEN" || "${SETUP_OFFLINE_DOMAIN:-n}" == "y" ]]; then
   sudo DOMAIN="$DOMAIN" CF_API_TOKEN="$CF_API_TOKEN" bash "$REPO_DIR/deploy/raspberry-pi/setup-smartgh-domain.sh"
 fi
 
