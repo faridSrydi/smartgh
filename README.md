@@ -60,8 +60,8 @@ Detail lengkap tersedia di [`docs/wiring-lengkap.md`](docs/wiring-lengkap.md) da
 
 ## Menjalankan di Laptop Windows (Development / Uji Lokal)
 
-```powershell
-.\start-windows-dev.ps1
+```cat /etc/caddy/Caddyfile
+sudo journalctl -u caddy -n 25 --no-pager
 ```
 Lalu buka **http://localhost:8000** dan login.
 
