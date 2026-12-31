@@ -549,3 +549,90 @@ def test_auto_dosing_and_semi_auto_recommendation_engine(tmp_path: Path):
         snap_low = client.get("/api/snapshot").json()
         assert snap_low["dosing_recommendation"]["action"] == "manual_ph_up"
 
+
+def test_hardware_dosing_ack_verification_usb_fallback_and_stuck_pump_expiry(tmp_path: Path):
+    import time
+
+    app = create_app(db_path=tmp_path / "hw_ack.db", start_mqtt=False)
+    with TestClient(app) as client:
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "smartgh423"}).status_code == 200
+        assert client.put("/api/settings", json={"bypass_all_interlocks": True}).status_code == 200
+
+        mqtt = app.state.mqtt
+        live = app.state.live
+        serial_mgr = app.state.serial_mgr
+        live.mqtt_connected = True
+
+        # 1. Simulate ESP32 #1 acknowledging "running" immediately -> confirmed_by_device == True
+        def _ack_running(cmd: dict) -> None:
+            mqtt.handle_message(
+                "water/esp32_1/dosing/status",
+                {
+                    "pump_id": cmd["pump_id"],
+                    "state": "running",
+                    "duration_ms": cmd["duration_ms"],
+                    "request_id": cmd["request_id"],
+                    "message": "Relay ON (local timeout armed)",
+                },
+            )
+
+        mqtt.add_dosing_command_listener(_ack_running)
+        r_ok = client.post("/api/dosing/manual", json={"pump_id": "nutrient_a", "duration_ms": 1200})
+        assert r_ok.status_code == 200
+        assert r_ok.json()["confirmed_by_device"] is True
+        assert r_ok.json()["device_state"] == "running"
+
+        # 2. Verify stuck "running" state auto-expires if "done" packet was dropped
+        assert live.any_pump_running() == "nutrient_a"
+        live.pump_states["nutrient_a"]["started_mono"] = time.monotonic() - 10.0
+        assert live.any_pump_running() is None
+        assert live.pump_states["nutrient_a"]["state"] == "done"
+
+        # 3. Simulate older ESP32 #1 firmware rejecting locally ("Local sensor check failed") -> 400 error!
+        mqtt._dosing_command_hooks.remove(_ack_running)
+
+        def _ack_rejected(cmd: dict) -> None:
+            mqtt.handle_message(
+                "water/esp32_1/dosing/status",
+                {
+                    "pump_id": cmd["pump_id"],
+                    "state": "rejected",
+                    "duration_ms": cmd["duration_ms"],
+                    "request_id": cmd["request_id"],
+                    "message": "Local sensor check failed",
+                },
+            )
+
+        mqtt.add_dosing_command_listener(_ack_rejected)
+        r_rej = client.post("/api/dosing/manual", json={"pump_id": "nutrient_b", "duration_ms": 1000})
+        assert r_rej.status_code == 400
+        assert "Install Firmware" in r_rej.json()["detail"]
+
+        # 4. Simulate unresponsive ESP32 #1 (no ACK) -> returns confirmed_by_device == False instead of fake OK
+        mqtt._dosing_command_hooks.remove(_ack_rejected)
+        r_unconf = client.post("/api/dosing/manual", json={"pump_id": "ph_down", "duration_ms": 800})
+        assert r_unconf.status_code == 200
+        assert r_unconf.json()["confirmed_by_device"] is False
+
+        # 5. Verify SerialConnectionManager routes to unidentified USB candidate but NEVER to esp32_2
+        sent_to: list[str] = []
+
+        class _FakeSer:
+            is_open = True
+
+        class _FakeWorker:
+            def __init__(self, port: str, node_id: str | None):
+                self.port = port
+                self.node_id = node_id
+                self.ser = _FakeSer()
+
+            def send_frame(self, topic: str, payload: dict) -> bool:
+                sent_to.append(self.port)
+                return True
+
+        serial_mgr._workers["COM_ESP2"] = _FakeWorker("COM_ESP2", "esp32_2")
+        serial_mgr._workers["COM_NEW"] = _FakeWorker("COM_NEW", None)
+        assert serial_mgr.forward_dosing_command({"pump_id": "nutrient_a", "action": "dose", "duration_ms": 500, "request_id": "t1"}) is True
+        assert sent_to == ["COM_NEW"]
+        serial_mgr._workers.clear()
+

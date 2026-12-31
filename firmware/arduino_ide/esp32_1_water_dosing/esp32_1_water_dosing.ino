@@ -76,6 +76,11 @@ ActivePump g_activePump;
 uint32_t g_activationTimestamps[MAX_ACTIVATIONS_PER_HOUR];
 int g_activationCount = 0;
 
+// Ring buffer request_id terakhir untuk mencegah eksekusi ganda / penolakan palsu pada mode Auto (USB + Wi-Fi)
+static const uint8_t RECENT_REQ_SLOTS = 6;
+String g_recentReqIds[RECENT_REQ_SLOTS];
+uint8_t g_recentReqIdx = 0;
+
 uint32_t g_lastTelemetryMs = 0;
 uint32_t g_lastStatusMs = 0;
 uint32_t g_lastFlowCalcMs = 0;
@@ -83,6 +88,22 @@ uint32_t g_lastLcdUpdateMs = 0;
 uint32_t g_lastLcdRotateMs = 0;
 uint8_t g_lcdPage = 0;
 String g_serialBuf;
+bool g_serialOverflow = false;
+
+bool isRecentRequestId(const String& reqId) {
+  if (reqId.length() == 0 || reqId == "unknown") return false;
+  for (uint8_t i = 0; i < RECENT_REQ_SLOTS; i++) {
+    if (g_recentReqIds[i] == reqId) return true;
+  }
+  return false;
+}
+
+void rememberRequestId(const String& reqId) {
+  if (reqId.length() == 0 || reqId == "unknown") return;
+  if (isRecentRequestId(reqId)) return;
+  g_recentReqIds[g_recentReqIdx] = reqId;
+  g_recentReqIdx = (g_recentReqIdx + 1) % RECENT_REQ_SLOTS;
+}
 
 void IRAM_ATTR onFlowPulse() {
   g_flowPulses++;
@@ -310,7 +331,8 @@ float voltageToTdsPpm(float v, float factor) {
 }
 
 void emitMessage(const char* topic, JsonDocument& payloadDoc) {
-  if (g_transportMode == TRANSPORT_USB || g_transportMode == TRANSPORT_AUTO) {
+  // Selalu kirim ke USB Serial agar koneksi kabel data selalu responsif walau NVS disetel ke Wi-Fi
+  {
     JsonDocument wrapper;
     wrapper["node_id"] = NODE_ID;
     wrapper["topic"] = topic;
@@ -342,6 +364,9 @@ void loadNetworkPrefs() {
 void onMqttMessage(char* topic, byte* payload, unsigned int length);
 
 void applyNetworkConfig() {
+  wifiClient.setTimeout(1);
+  mqttClient.setSocketTimeout(1);
+  mqttClient.setBufferSize(768);
   if (g_transportMode == TRANSPORT_WIFI || g_transportMode == TRANSPORT_AUTO) {
     WiFi.mode(WIFI_STA);
     mqttClient.setServer(g_mqttHost.c_str(), g_mqttPort);
@@ -448,6 +473,16 @@ void stopActivePump(const char* finalState, const char* msg) {
   }
 }
 
+void serviceActivePump() {
+  if (!g_activePump.running) return;
+  uint32_t elapsed = millis() - g_activePump.startMs;
+  if (elapsed >= g_activePump.durationMs || elapsed >= MAX_LOCAL_DURATION_MS) {
+    stopActivePump("done", "Completed (local timer)");
+  }
+}
+
+void publishStatus();
+
 void handleDosingCommand(JsonVariantConst payload) {
   String action = payload["action"] | "";
   String pumpId = payload["pump_id"] | "";
@@ -459,13 +494,30 @@ void handleDosingCommand(JsonVariantConst payload) {
     g_activePump.running = false;
     lcdPrintRow(0, "STOP ALL AKTIF! ");
     lcdPrintRow(1, "SEMUA POMPA OFF ");
-    playStopAllBeep();
     publishDosingStatus("all", "stopped", 0, requestId, "STOP ALL executed locally");
+    Serial.flush();
+    playStopAllBeep();
     return;
   }
 
   if (action != "dose") {
     publishDosingStatus(pumpId, "rejected", 0, requestId, "Unknown action");
+    return;
+  }
+
+  // Idempotency: cegah duplikasi perintah (USB + Wi-Fi atau retry otomatis) menolak perintah yang sama
+  if (g_activePump.running && requestId != "unknown" && g_activePump.requestId == requestId) {
+    publishDosingStatus(
+      g_activePump.pumpId,
+      "running",
+      g_activePump.durationMs,
+      requestId,
+      "Relay ON (local timeout armed)"
+    );
+    return;
+  }
+  if (isRecentRequestId(requestId)) {
+    publishDosingStatus(pumpId, "done", durationMs, requestId, "Completed (duplicate ACK)");
     return;
   }
 
@@ -475,6 +527,7 @@ void handleDosingCommand(JsonVariantConst payload) {
     return;
   }
 
+  serviceActivePump();
   if (g_activePump.running) {
     publishDosingStatus(pumpId, "rejected", 0, requestId, "Another pump is active");
     return;
@@ -507,7 +560,7 @@ void handleDosingCommand(JsonVariantConst payload) {
   forceAllRelaysOff();
   digitalWrite(pin, RELAY_ON_LEVEL);
   setPilotLampForPump(pumpId);
-  playDosingBeep();
+  nowMs = millis();
   g_activePump.running = true;
   g_activePump.pumpId = pumpId;
   g_activePump.requestId = requestId;
@@ -515,29 +568,46 @@ void handleDosingCommand(JsonVariantConst payload) {
   g_activePump.startMs = nowMs;
   g_activePump.durationMs = durationMs;
   recordActivation(nowMs);
+  rememberRequestId(requestId);
 
+  // Kirim ACK "running" seketika sebelum bunyi beep agar server menerima konfirmasi < 50ms
   publishDosingStatus(pumpId, "running", durationMs, requestId, "Relay ON (local timeout armed)");
+  Serial.flush();
+  playDosingBeep();
+  serviceActivePump();
 }
 
 void pollSerialCommands() {
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
+    if (c == '\r') continue;
     if (c == '\n') {
-      g_serialBuf.trim();
-      if (g_serialBuf.startsWith("{")) {
-        JsonDocument doc;
-        if (deserializeJson(doc, g_serialBuf) == DeserializationError::Ok) {
-          const char* topic = doc["topic"] | "";
-          if (strcmp(topic, "water/esp32_1/dosing/command") == 0) {
-            handleDosingCommand(doc["payload"]);
-          } else if (strcmp(topic, "water/config") == 0 || strcmp(topic, "water/esp32_1/config") == 0) {
-            handleConfigCommand(doc["payload"]);
+      if (!g_serialOverflow) {
+        g_serialBuf.trim();
+        int braceIdx = g_serialBuf.indexOf('{');
+        if (braceIdx >= 0) {
+          String jsonPart = (braceIdx == 0) ? g_serialBuf : g_serialBuf.substring(braceIdx);
+          JsonDocument doc;
+          if (deserializeJson(doc, jsonPart) == DeserializationError::Ok) {
+            const char* topic = doc["topic"] | "";
+            if (strcmp(topic, "water/esp32_1/dosing/command") == 0) {
+              handleDosingCommand(doc["payload"]);
+            } else if (strcmp(topic, "water/config") == 0 || strcmp(topic, "water/esp32_1/config") == 0) {
+              handleConfigCommand(doc["payload"]);
+            } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_1/ping") == 0) {
+              publishStatus();
+            }
           }
         }
       }
       g_serialBuf = "";
-    } else if (g_serialBuf.length() < 512) {
-      g_serialBuf += c;
+      g_serialOverflow = false;
+    } else if (!g_serialOverflow) {
+      if (g_serialBuf.length() < 1024) {
+        g_serialBuf += c;
+      } else {
+        g_serialOverflow = true;
+      }
     }
   }
 }
@@ -549,16 +619,20 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     handleDosingCommand(doc.as<JsonVariantConst>());
   } else if (strcmp(topic, "water/esp32_1/config") == 0 || strcmp(topic, "water/config") == 0) {
     handleConfigCommand(doc.as<JsonVariantConst>());
+  } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_1/ping") == 0) {
+    publishStatus();
   }
 }
 
 void ensureWifiMqtt() {
   if (g_transportMode != TRANSPORT_WIFI && g_transportMode != TRANSPORT_AUTO) return;
   if (g_wifiSsid.length() == 0 || g_wifiSsid == "NAMA_WIFI_LOKAL") return;
+  // Jangan lakukan TCP connect blocking saat pompa sedang aktif agar timer lokal selalu presisi
+  if (g_activePump.running && !mqttClient.connected()) return;
 
   if (WiFi.status() != WL_CONNECTED) {
     static uint32_t lastWifiTry = 0;
-    if (millis() - lastWifiTry > 10000UL) {
+    if (millis() - lastWifiTry > 15000UL) {
       lastWifiTry = millis();
       WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
     }
@@ -566,14 +640,20 @@ void ensureWifiMqtt() {
   }
   if (!mqttClient.connected()) {
     static uint32_t lastMqttTry = 0;
-    if (millis() - lastMqttTry > 5000UL) {
+    if (millis() - lastMqttTry > 15000UL) {
       lastMqttTry = millis();
+      esp_task_wdt_reset();
+      wifiClient.setTimeout(1);
+      mqttClient.setSocketTimeout(1);
       mqttClient.setServer(g_mqttHost.c_str(), g_mqttPort);
       const char* lwt = "{\"node_id\":\"esp32_1\",\"online\":false,\"transport\":\"wifi\"}";
       if (mqttClient.connect("esp32_1_water", nullptr, nullptr, "water/esp32_1/status", 1, true, lwt)) {
         mqttClient.subscribe("water/esp32_1/dosing/command", 1);
         mqttClient.subscribe("water/esp32_1/config", 1);
+        mqttClient.subscribe("water/ping", 0);
+        publishStatus();
       }
+      esp_task_wdt_reset();
     }
   }
   mqttClient.loop();
@@ -603,8 +683,16 @@ void publishStatus() {
 
 void readAndPublishTelemetry() {
   float rawPhV = readAdcVoltage(PIN_PH_ADC);
+  serviceActivePump();
+  pollSerialCommands();
+
   float rawTds1V = readAdcVoltage(PIN_TDS1_ADC);
+  serviceActivePump();
+  pollSerialCommands();
+
   float rawTds2V = readAdcVoltage(PIN_TDS2_ADC);
+  serviceActivePump();
+  pollSerialCommands();
 
   // EMA smoothing agar angka stabil & tetap responsif saat cairan berubah
   const float alpha = 0.30f;
@@ -633,6 +721,8 @@ void readAndPublishTelemetry() {
   float airTemp = am2301.readTemperature();
   float airHum = am2301.readHumidity();
   bool amOk = !isnan(airTemp) && !isnan(airHum);
+  serviceActivePump();
+  pollSerialCommands();
 
   g_lastPh = phVal;
   g_lastTds1 = tds1Ppm;
@@ -699,7 +789,10 @@ void setup() {
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);
 
+  // Perbesar RX buffer UART sebelum Serial.begin agar frame JSON dosing/config tidak pernah terpotong
+  Serial.setRxBufferSize(2048);
   Serial.begin(115200);
+  g_serialBuf.reserve(512);
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
 
@@ -729,15 +822,11 @@ void setup() {
 void loop() {
   esp_task_wdt_reset();
 
-  if (g_activePump.running) {
-    uint32_t elapsed = millis() - g_activePump.startMs;
-    if (elapsed >= g_activePump.durationMs || elapsed >= MAX_LOCAL_DURATION_MS) {
-      stopActivePump("done", "Completed (local timer)");
-    }
-  }
-
+  serviceActivePump();
   pollSerialCommands();
   ensureWifiMqtt();
+  serviceActivePump();
+  pollSerialCommands();
 
   uint32_t now = millis();
   if (now - g_lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {

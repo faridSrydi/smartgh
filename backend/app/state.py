@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import WebSocket
 
@@ -33,15 +34,51 @@ class LiveState:
                 "request_id": None,
                 "message": "Siap",
                 "updated_at": None,
+                "started_mono": None,
             }
             for pid in ALLOWED_PUMPS
         }
+
+        self._ack_lock = threading.Lock()
+        self._dosing_waiters: Dict[str, Tuple[threading.Event, Dict[str, Any]]] = {}
 
         self.ws_clients: Set[WebSocket] = set()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+
+    def register_dosing_waiter(self, request_id: str) -> threading.Event:
+        evt = threading.Event()
+        with self._ack_lock:
+            self._dosing_waiters[request_id] = (evt, {})
+        return evt
+
+    def resolve_dosing_waiter(self, request_id: str, payload: Dict[str, Any]) -> None:
+        if not request_id:
+            return
+        with self._ack_lock:
+            entry = self._dosing_waiters.get(request_id)
+            if entry is not None:
+                evt, holder = entry
+                holder.clear()
+                holder.update(payload)
+                evt.set()
+
+    def wait_for_dosing_ack(
+        self, request_id: str, evt: threading.Event, timeout_s: float
+    ) -> Optional[Dict[str, Any]]:
+        if not evt.wait(timeout_s):
+            return None
+        with self._ack_lock:
+            entry = self._dosing_waiters.get(request_id)
+            if entry is None:
+                return None
+            return dict(entry[1])
+
+    def pop_dosing_waiter(self, request_id: str) -> None:
+        with self._ack_lock:
+            self._dosing_waiters.pop(request_id, None)
 
     def quality_age_s(self) -> Optional[float]:
         if self.last_quality_monotonic is None:
@@ -59,8 +96,17 @@ class LiveState:
         return round(time.monotonic() - self.last_pzem_monotonic, 1)
 
     def any_pump_running(self) -> Optional[str]:
+        now_mono = time.monotonic()
         for pid, info in self.pump_states.items():
             if info.get("state") == "running":
+                started = info.get("started_mono")
+                dur_ms = int(info.get("duration_ms") or 0)
+                # Auto-expire stuck "running" state if "done" packet was missed (local timer + 3s grace)
+                if started is not None and (now_mono - float(started)) > (max(dur_ms, 1000) / 1000.0 + 3.0):
+                    info["state"] = "done"
+                    info["message"] = "Selesai (timer lokal)"
+                    info["started_mono"] = None
+                    continue
                 return pid
         return None
 
@@ -82,6 +128,7 @@ class LiveState:
                 "request_id": None,
                 "message": "Siap",
                 "updated_at": None,
+                "started_mono": None,
             }
 
     def clear_simulated_live_data(self) -> None:
@@ -102,6 +149,7 @@ class LiveState:
                 "request_id": None,
                 "message": "Siap",
                 "updated_at": None,
+                "started_mono": None,
             }
 
     async def broadcast(self, event_type: str, data: Dict[str, Any]) -> None:

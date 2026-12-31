@@ -77,16 +77,19 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     mqtt_svc = MqttService(db=db, state=state)
     simulator = DummySimulator(mqtt_service=mqtt_svc, state=state)
     auto_dosing = AutoDosingController(db=db, state=state, mqtt_svc=mqtt_svc, interval_s=5.0)
-    flasher = FirmwareFlashManager()
     serial_mgr = SerialConnectionManager(mqtt_svc=mqtt_svc)
+    flasher = FirmwareFlashManager(
+        on_job_finished=lambda port: serial_mgr.resume_port_auto_connect(port) if port else None
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         state.bind_loop(asyncio.get_running_loop())
         if start_mqtt:
+            db.mark_all_devices_offline(is_simulation=False)
             mqtt_svc.start()
         auto_dosing.start()
-        if os.getenv("AUTO_CONNECT_USB", "false").lower() == "true":
+        if start_mqtt and os.getenv("AUTO_CONNECT_USB", "true").lower() != "false":
             serial_mgr.start_auto_connect()
         settings = db.get_settings()
         if settings.get("simulation_enabled"):
@@ -175,6 +178,78 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     app.state.mqtt = mqtt_svc
     app.state.simulator = simulator
     app.state.auto_dosing = auto_dosing
+    app.state.serial_mgr = serial_mgr
+
+    def _translate_esp_rejection(raw_msg: str, bypass: bool) -> str:
+        msg = raw_msg.strip()
+        if "Local sensor check failed" in msg:
+            if bypass:
+                return (
+                    "Ditolak oleh ESP32 #1 (cek sensor lokal). Firmware di ESP32 #1 masih versi lama — "
+                    "silakan klik Install Firmware (.bin) terbaru di menu Perangkat."
+                )
+            return "Ditolak oleh ESP32 #1: pembacaan sensor pH/TDS di perangkat belum valid."
+        if "Local flow interlock failed" in msg:
+            if bypass:
+                return (
+                    "Ditolak oleh ESP32 #1 (cek aliran lokal). Silakan update firmware ESP32 #1 terbaru di menu Perangkat."
+                )
+            return "Ditolak oleh ESP32 #1: aliran air sirkulasi terlalu rendah."
+        if "Another pump is active" in msg:
+            return "Ditolak oleh ESP32 #1: sedang ada pompa lain yang berputar."
+        if "Local hourly relay limit reached" in msg:
+            return "Ditolak oleh ESP32 #1: batas aktivasi pompa per jam telah tercapai."
+        if "Duration out of local relay bounds" in msg:
+            return "Ditolak oleh ESP32 #1: durasi pompa di luar batas aman perangkat (300–10000 ms)."
+        return f"Ditolak oleh ESP32 #1: {msg or 'Perintah tidak dapat dijalankan.'}"
+
+    def _dispatch_and_confirm_dose(cmd_payload: Dict[str, Any], bypass: bool) -> Dict[str, Any]:
+        is_sim = state.is_simulation_active()
+        expect_hw_ack = (not is_sim) and (
+            state.mqtt_connected or serial_mgr.has_esp1_or_candidate_usb()
+        )
+        if not expect_hw_ack:
+            mqtt_svc.publish_dosing_command(cmd_payload)
+            return {
+                "confirmed_by_device": is_sim,
+                "device_state": "running" if is_sim else "queued",
+                "device_message": "",
+            }
+
+        req_id = str(cmd_payload["request_id"])
+        evt = state.register_dosing_waiter(req_id)
+        try:
+            mqtt_svc.publish_dosing_command(cmd_payload)
+            ack = state.wait_for_dosing_ack(req_id, evt, timeout_s=0.50)
+            if ack is None and serial_mgr.has_esp1_or_candidate_usb():
+                # Retry once over USB (safe & idempotent by request_id on ESP32 #1 v1.4.2+)
+                serial_mgr.forward_dosing_command(cmd_payload)
+                ack = state.wait_for_dosing_ack(req_id, evt, timeout_s=0.55)
+        finally:
+            state.pop_dosing_waiter(req_id)
+
+        if ack is not None:
+            ack_state = str(ack.get("state") or "")
+            ack_msg = str(ack.get("message") or "")
+            if ack_state in ("rejected", "error"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=_translate_esp_rejection(ack_msg, bypass=bypass),
+                )
+            return {
+                "confirmed_by_device": True,
+                "device_state": ack_state,
+                "device_message": ack_msg,
+            }
+
+        return {
+            "confirmed_by_device": False,
+            "device_state": "unconfirmed",
+            "device_message": (
+                "Perintah dikirim, tetapi ESP32 #1 belum merespons. "
+                "Cek koneksi USB/Wi-Fi ESP32 #1 di menu Perangkat dan pastikan firmware terbaru sudah terpasang."
+            ),
+        }
 
     def build_snapshot() -> Dict[str, Any]:
         is_sim = state.is_simulation_active()
@@ -309,7 +384,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             }
         )
         bypass = bool(settings.get("bypass_all_interlocks", False))
-        mqtt_svc.publish_dosing_command(
+        ack_info = _dispatch_and_confirm_dose(
             {
                 "pump_id": req.pump_id,
                 "action": "dose",
@@ -318,7 +393,8 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
                 "ignore_sensors": bypass,
                 "ignore_flow": bypass or (not bool(settings["require_flow_interlock"])),
                 "ignore_hourly_limit": bypass or (not bool(settings["require_hourly_limit"])),
-            }
+            },
+            bypass=bypass,
         )
         return {
             "accepted": True,
@@ -326,6 +402,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             "pump_id": req.pump_id,
             "duration_ms": req.duration_ms,
             "estimated_volume_ml": est_vol,
+            **ack_info,
         }
 
     @app.post("/api/dosing/approve-recommendation")
@@ -369,7 +446,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             }
         )
         bypass = bool(settings.get("bypass_all_interlocks", False))
-        mqtt_svc.publish_dosing_command(
+        ack_info = _dispatch_and_confirm_dose(
             {
                 "pump_id": rec["pump_id"],
                 "action": "dose",
@@ -378,7 +455,8 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
                 "ignore_sensors": bypass,
                 "ignore_flow": bypass or (not bool(settings["require_flow_interlock"])),
                 "ignore_hourly_limit": bypass or (not bool(settings["require_hourly_limit"])),
-            }
+            },
+            bypass=bypass,
         )
         return {
             "accepted": True,
@@ -387,6 +465,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             "duration_ms": int(rec["duration_ms"]),
             "estimated_volume_ml": est_vol,
             "reason": rec["reason"],
+            **ack_info,
         }
 
     @app.post("/api/dosing/stop-all")
@@ -824,7 +903,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     @app.post("/api/connections/usb/connect")
     def usb_connect(req: UsbConnectRequest):
         try:
-            return serial_mgr.connect_port(req.port, req.baud)
+            return serial_mgr.connect_port(req.port, req.baud, force=True, wait_identify=True)
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

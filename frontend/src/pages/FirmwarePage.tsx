@@ -114,10 +114,12 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
     setBusyPort(port);
     setNotice(null);
     try {
-      await api.connectUsbPort(port, 115200);
+      const res = await api.connectUsbPort(port, 115200);
       setNotice({
         type: "ok",
-        text: `Port ${port} terhubung! Data ESP32 #1 / #2 akan otomatis terdeteksi dalam beberapa detik.`,
+        text: res.node_id
+          ? `Port ${port} berhasil terhubung dan terdeteksi sebagai ${res.node_id.toUpperCase()}!`
+          : `Port ${port} terhubung! Menunggu paket identifikasi dari ESP32...`,
       });
       await loadAll();
     } catch (err) {
@@ -350,11 +352,15 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                             ESP32 / USB-UART
                           </span>
                         )}
-                        {p.node_id && (
+                        {p.node_id ? (
                           <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
                             {p.node_id}
                           </span>
-                        )}
+                        ) : p.connected ? (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                            Menunggu respons ESP32...
+                          </span>
+                        ) : null}
                       </div>
                       <div className="mt-0.5 text-xs text-slate-500">
                         {p.description}
@@ -363,13 +369,23 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                     </div>
 
                     {p.connected ? (
-                      <button
-                        disabled={busyPort === p.device}
-                        onClick={() => handleDisconnectUsb(p.device)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                      >
-                        <Unplug className="h-3.5 w-3.5" /> Putuskan
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          disabled={busyPort === p.device}
+                          onClick={() => handleConnectUsb(p.device)}
+                          title="Reset & hubungkan ulang port ini tanpa mereset ESP32"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-teal-600 bg-white px-3 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${busyPort === p.device ? "animate-spin" : ""}`} /> Hubungkan Ulang
+                        </button>
+                        <button
+                          disabled={busyPort === p.device}
+                          onClick={() => handleDisconnectUsb(p.device)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          <Unplug className="h-3.5 w-3.5" /> Putuskan
+                        </button>
+                      </div>
                     ) : (
                       <button
                         disabled={busyPort === p.device}
@@ -440,7 +456,14 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                         key={d.node_id}
                         className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-1.5"
                       >
-                        <span className="font-semibold text-slate-800">{d.node_id}</span>
+                        <div>
+                          <span className="font-semibold text-slate-800">{d.node_id}</span>
+                          {d.firmware && (
+                            <span className="ml-1.5 font-mono text-[10px] text-slate-500">
+                              v{d.firmware}
+                            </span>
+                          )}
+                        </div>
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                             d.online

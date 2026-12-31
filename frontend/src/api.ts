@@ -107,7 +107,14 @@ export const api = {
     operator?: string;
     reason?: string;
   }) =>
-    request<{ accepted: boolean; request_id: string; estimated_volume_ml: number }>(
+    request<{
+      accepted: boolean;
+      request_id: string;
+      estimated_volume_ml: number;
+      confirmed_by_device?: boolean;
+      device_state?: string;
+      device_message?: string;
+    }>(
       "/api/dosing/manual",
       { method: "POST", body: JSON.stringify(payload) }
     ),
@@ -116,7 +123,17 @@ export const api = {
       method: "POST",
     }),
   approveRecommendation: () =>
-    request<{ accepted: boolean; request_id: string; pump_id: string; duration_ms: number; estimated_volume_ml: number; reason: string }>(
+    request<{
+      accepted: boolean;
+      request_id: string;
+      pump_id: string;
+      duration_ms: number;
+      estimated_volume_ml: number;
+      reason: string;
+      confirmed_by_device?: boolean;
+      device_state?: string;
+      device_message?: string;
+    }>(
       "/api/dosing/approve-recommendation",
       { method: "POST" }
     ),
@@ -281,10 +298,13 @@ export const api = {
   // Koneksi USB Serial & Wi-Fi MQTT Manager
   getConnectionsStatus: () => request<ConnectionStatusResponse>("/api/connections/status"),
   connectUsbPort: (port: string, baud = 115200) =>
-    request<{ port: string; connected: boolean }>("/api/connections/usb/connect", {
-      method: "POST",
-      body: JSON.stringify({ port, baud }),
-    }),
+    request<{ port: string; connected: boolean; node_id?: string | null; rx_count?: number }>(
+      "/api/connections/usb/connect",
+      {
+        method: "POST",
+        body: JSON.stringify({ port, baud }),
+      }
+    ),
   disconnectUsbPort: (port: string) =>
     request<{ disconnected: boolean; port: string }>("/api/connections/usb/disconnect", {
       method: "POST",

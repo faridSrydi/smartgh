@@ -1,8 +1,7 @@
 """Built-in USB Serial Connection Manager & ESP32 Wi-Fi/Mode Config Pusher.
 
-Allows connecting/disconnecting ESP32 #1 & #2 COM ports directly from the web UI
-(no separate CLI script needed on Windows/Pi) and pushing Wi-Fi/USB/MQTT settings
-to ESP32 NVS (Preferences) without recompiling firmware.
+Allows connecting/disconnecting ESP32 #1 & #2 COM/ttyUSB ports directly from the web UI
+and auto-discovering connected ESP32 nodes without resetting/freezing CH340/CP2102 boards.
 """
 
 from __future__ import annotations
@@ -12,7 +11,7 @@ import logging
 import socket
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import serial
 
@@ -47,6 +46,28 @@ def get_local_lan_ips() -> List[str]:
     return ips
 
 
+def _open_serial_no_reset(port: str, baud: int = 115200, timeout: float = 0.4) -> serial.Serial:
+    """Open ESP32 USB-UART port with DTR=False, RTS=False to prevent EN/GPIO0 reset or bootloader trap."""
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = timeout
+    ser.write_timeout = 1.0
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    for fn in (lambda: ser.setDTR(False), lambda: ser.setRTS(False)):
+        try:
+            fn()
+        except Exception:
+            pass
+    try:
+        ser.reset_input_buffer()
+    except Exception:
+        pass
+    return ser
+
+
 class _PortWorker:
     def __init__(
         self,
@@ -60,6 +81,7 @@ class _PortWorker:
         self.node_id: Optional[str] = None
         self.rx_count: int = 0
         self.last_rx_at: Optional[float] = None
+        self.opened_mono: float = time.monotonic()
         self.last_ack: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         self.ser: Optional[serial.Serial] = None
@@ -71,12 +93,8 @@ class _PortWorker:
 
     def start(self) -> None:
         # Open synchronously first so API returns an immediate error if port is busy/invalid
-        self.ser = serial.Serial(
-            port=self.port,
-            baudrate=self.baud,
-            timeout=0.6,
-            write_timeout=1.0,
-        )
+        self.ser = _open_serial_no_reset(port=self.port, baud=self.baud, timeout=0.4)
+        self.opened_mono = time.monotonic()
         self._thread.start()
 
     def stop(self) -> None:
@@ -92,7 +110,9 @@ class _PortWorker:
     def send_frame(self, topic: str, payload: Dict[str, Any]) -> bool:
         if not self.ser or not self.ser.is_open:
             return False
-        raw = (json.dumps({"topic": topic, "payload": payload}, separators=(",", ":")) + "\n").encode("utf-8")
+        raw = (
+            json.dumps({"topic": topic, "payload": payload}, separators=(",", ":")) + "\n"
+        ).encode("utf-8")
         with self._write_lock:
             try:
                 self.ser.write(raw)
@@ -103,15 +123,33 @@ class _PortWorker:
                 return False
 
     def _run(self) -> None:
+        last_ping_mono = 0.0
         try:
+            time.sleep(0.08)
+            if not self._stop.is_set():
+                self.send_frame("water/ping", {})
+                last_ping_mono = time.monotonic()
+
             while not self._stop.is_set() and self.ser and self.ser.is_open:
                 raw_line = self.ser.readline()
-                if not raw_line:
-                    continue
-                line = raw_line.decode("utf-8", errors="ignore").strip()
-                if not line.startswith("{"):
-                    continue
-                self._handle_line(line)
+                if raw_line:
+                    decoded = raw_line.decode("utf-8", errors="ignore").strip()
+                    brace_idx = decoded.find("{")
+                    if brace_idx >= 0:
+                        self._handle_line(decoded[brace_idx:])
+
+                now_m = time.monotonic()
+                # Fast discovery pings during the first 8s (handles ESP32 boot melody window)
+                if self.node_id is None and (now_m - self.opened_mono) <= 8.0:
+                    if (now_m - last_ping_mono) >= 0.9:
+                        last_ping_mono = now_m
+                        self.send_frame("water/ping", {})
+                elif (
+                    self.node_id is None
+                    or (self.last_rx_at is not None and (time.time() - self.last_rx_at) > 8.0)
+                ) and (now_m - last_ping_mono) >= 5.0:
+                    last_ping_mono = now_m
+                    self.send_frame("water/ping", {})
         except serial.SerialException as exc:
             self.error = str(exc)
             logger.warning("USB serial port %s closed: %s", self.port, exc)
@@ -124,7 +162,7 @@ class _PortWorker:
                     self.ser.close()
                 except Exception:
                     pass
-            self.manager._on_worker_stopped(self.port, self.node_id)
+            self.manager._on_worker_stopped(self.port, self)
 
     def _handle_line(self, line: str) -> None:
         try:
@@ -176,8 +214,8 @@ class SerialConnectionManager:
         self._auto_thread: Optional[threading.Thread] = None
         self.mqtt.add_dosing_command_listener(self.forward_dosing_command)
 
-    def start_auto_connect(self, interval_s: float = 5.0) -> None:
-        """Auto-connect detected ESP32 USB ports (ideal for headless Raspberry Pi 5 production)."""
+    def start_auto_connect(self, interval_s: float = 4.0) -> None:
+        """Auto-connect & self-heal ESP32 USB ports on Raspberry Pi 5 / Windows."""
         if self._auto_thread and self._auto_thread.is_alive():
             return
         self._auto_stop.clear()
@@ -185,7 +223,34 @@ class SerialConnectionManager:
         def _scan_loop() -> None:
             while not self._auto_stop.is_set():
                 try:
-                    for p in list_serial_ports():
+                    ports = list_serial_ports()
+                    present_devs = {p["device"] for p in ports}
+
+                    with self._lock:
+                        # Unpause ports that were physically unplugged so replugging auto-connects
+                        for paused in list(self._paused_ports):
+                            if paused not in present_devs:
+                                self._paused_ports.discard(paused)
+
+                        # Detect dead or silent stuck workers (> 18s with 0 packets) for recovery
+                        stale_ports: List[str] = []
+                        now_m = time.monotonic()
+                        for dev, w in list(self._workers.items()):
+                            if dev in self._paused_ports:
+                                continue
+                            is_open = bool(w.ser and w.ser.is_open)
+                            stuck_zero_rx = w.rx_count == 0 and (now_m - w.opened_mono) > 18.0
+                            if not is_open or (dev in present_devs and stuck_zero_rx):
+                                stale_ports.append(dev)
+
+                    for dev in stale_ports:
+                        try:
+                            logger.info("Auto-recovering unresponsive USB port %s", dev)
+                            self.connect_port(dev, 115200, force=True, wait_identify=False)
+                        except Exception:
+                            pass
+
+                    for p in ports:
                         if not p.get("is_likely_esp32"):
                             continue
                         dev = p["device"]
@@ -193,7 +258,7 @@ class SerialConnectionManager:
                             if dev in self._workers or dev in self._paused_ports:
                                 continue
                         try:
-                            self.connect_port(dev, 115200)
+                            self.connect_port(dev, 115200, force=False, wait_identify=False)
                         except Exception:
                             pass
                 except Exception:
@@ -217,21 +282,51 @@ class SerialConnectionManager:
         with self._lock:
             self._paused_ports.discard(port)
 
-    def connect_port(self, port: str, baud: int = 115200) -> Dict[str, Any]:
+    def connect_port(
+        self,
+        port: str,
+        baud: int = 115200,
+        force: bool = False,
+        wait_identify: bool = True,
+    ) -> Dict[str, Any]:
+        old_worker: Optional[_PortWorker] = None
         with self._lock:
             self._paused_ports.discard(port)
-            if port in self._workers:
-                return self._format_worker(self._workers[port])
-            worker = _PortWorker(port=port, baud=baud, manager=self)
-            try:
-                worker.start()
-            except Exception as exc:
-                raise RuntimeError(
-                    f"Gagal membuka {port}: {exc}. Pastikan tidak dipakai Arduino Serial Monitor."
-                ) from exc
+            existing = self._workers.get(port)
+            if existing is not None:
+                is_open = bool(existing.ser and existing.ser.is_open)
+                not_stuck = existing.rx_count > 0 or (time.monotonic() - existing.opened_mono) < 4.0
+                if not force and is_open and not_stuck:
+                    return self._format_worker(existing)
+                old_worker = self._workers.pop(port, None)
+                if old_worker and old_worker.node_id and self._node_to_port.get(old_worker.node_id) == port:
+                    self._node_to_port.pop(old_worker.node_id, None)
+
+        if old_worker is not None:
+            old_worker.stop()
+            time.sleep(0.08)
+
+        worker = _PortWorker(port=port, baud=baud, manager=self)
+        try:
+            worker.start()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Gagal membuka {port}: {exc}. Pastikan kabel data mendukung transfer data & tidak dipakai aplikasi lain."
+            ) from exc
+
+        with self._lock:
             self._workers[port] = worker
-            logger.info("Connected USB port %s @ %d bps", port, baud)
-            return self._format_worker(worker)
+
+        logger.info("Connected USB port %s @ %d bps (force=%s)", port, baud, force)
+
+        if wait_identify:
+            deadline = time.monotonic() + 0.65
+            while time.monotonic() < deadline:
+                if worker.node_id is not None or not (worker.ser and worker.ser.is_open):
+                    break
+                time.sleep(0.05)
+
+        return self._format_worker(worker)
 
     def disconnect_port(self, port: str) -> bool:
         with self._lock:
@@ -261,12 +356,16 @@ class SerialConnectionManager:
             self._node_to_port[node_id] = port
         logger.info("Identified %s on USB %s", node_id, port)
 
-    def _on_worker_stopped(self, port: str, node_id: Optional[str]) -> None:
+    def _on_worker_stopped(self, port: str, worker: _PortWorker) -> None:
+        removed_active = False
+        node_id = worker.node_id
         with self._lock:
-            self._workers.pop(port, None)
-            if node_id and self._node_to_port.get(node_id) == port:
-                self._node_to_port.pop(node_id, None)
-        if node_id:
+            if self._workers.get(port) is worker:
+                self._workers.pop(port, None)
+                removed_active = True
+                if node_id and self._node_to_port.get(node_id) == port:
+                    self._node_to_port.pop(node_id, None)
+        if removed_active and node_id:
             self._dispatch_telemetry(
                 f"water/{node_id}/status",
                 {"node_id": node_id, "online": False, "transport": "usb", "is_simulation": False},
@@ -278,12 +377,31 @@ class SerialConnectionManager:
         if not sent:
             self.mqtt.handle_message(topic, payload)
 
-    def forward_dosing_command(self, payload: Dict[str, Any]) -> None:
+    def has_esp1_or_candidate_usb(self) -> bool:
+        with self._lock:
+            for w in self._workers.values():
+                if w.ser and w.ser.is_open and w.node_id in ("esp32_1", None):
+                    return True
+        return False
+
+    def forward_dosing_command(self, payload: Dict[str, Any]) -> bool:
+        targets: List[_PortWorker] = []
         with self._lock:
             port = self._node_to_port.get("esp32_1")
-            worker = self._workers.get(port) if port else None
-        if worker:
-            worker.send_frame("water/esp32_1/dosing/command", payload)
+            primary = self._workers.get(port) if port else None
+            if primary and primary.ser and primary.ser.is_open:
+                targets.append(primary)
+            else:
+                # Fallback: send to any connected USB port not identified as esp32_2
+                for w in self._workers.values():
+                    if w.ser and w.ser.is_open and w.node_id in (None, "esp32_1"):
+                        targets.append(w)
+
+        sent_any = False
+        for w in targets:
+            if w.send_frame("water/esp32_1/dosing/command", payload):
+                sent_any = True
+        return sent_any
 
     def push_esp_config(
         self,
@@ -308,13 +426,12 @@ class SerialConnectionManager:
             with self._lock:
                 worker = self._workers.get(port)
 
-            if worker:
+            if worker and worker.ser and worker.ser.is_open:
                 worker.last_ack = None
                 ok = worker.send_frame("water/config", cfg_payload)
                 if not ok:
                     raise RuntimeError(f"Gagal mengirim konfigurasi ke {port}.")
-                # Wait briefly for ESP32 NVS save confirmation
-                for _ in range(12):
+                for _ in range(15):
                     if worker.last_ack is not None:
                         return {
                             "sent": True,
@@ -326,13 +443,14 @@ class SerialConnectionManager:
                     "sent": True,
                     "via": f"usb:{port}",
                     "ack": None,
-                    "note": "Konfigurasi dikirim via USB. Pastikan ESP32 sudah memakai firmware terbaru (v1.2+).",
+                    "note": "Konfigurasi dikirim via USB. Pastikan ESP32 sudah memakai firmware terbaru.",
                 }
 
-            # Temporarily open port, send config frame, read short response, then close
+            # Temporarily open port without DTR/RTS reset, send config frame, read ACK, then close
             try:
-                with serial.Serial(port=port, baudrate=115200, timeout=0.4, write_timeout=1.0) as ser:
-                    time.sleep(0.4)
+                ser = _open_serial_no_reset(port=port, baud=115200, timeout=0.4)
+                try:
+                    time.sleep(0.15)
                     frame = (
                         json.dumps({"topic": "water/config", "payload": cfg_payload}, separators=(",", ":"))
                         + "\n"
@@ -340,12 +458,13 @@ class SerialConnectionManager:
                     ser.write(frame)
                     ser.flush()
                     ack = None
-                    deadline = time.time() + 1.5
+                    deadline = time.time() + 1.8
                     while time.time() < deadline:
                         raw = ser.readline().decode("utf-8", errors="ignore").strip()
-                        if raw.startswith("{") and "config/ack" in raw:
+                        idx = raw.find("{")
+                        if idx >= 0 and "config/ack" in raw:
                             try:
-                                ack = json.loads(raw).get("payload")
+                                ack = json.loads(raw[idx:]).get("payload")
                                 break
                             except Exception:
                                 pass
@@ -355,6 +474,8 @@ class SerialConnectionManager:
                         "ack": ack,
                         "note": "Konfigurasi disimpan ke memori ESP32." if ack else "Konfigurasi dikirim ke port USB.",
                     }
+                finally:
+                    ser.close()
             except Exception as exc:
                 raise RuntimeError(f"Gagal membuka {port}: {exc}") from exc
 
@@ -379,6 +500,7 @@ class SerialConnectionManager:
             "node_id": w.node_id,
             "rx_count": w.rx_count,
             "connected": bool(w.ser and w.ser.is_open),
+            "error": w.error,
         }
 
     def get_status(self) -> Dict[str, Any]:

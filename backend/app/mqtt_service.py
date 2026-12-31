@@ -25,6 +25,8 @@ class MqttService:
         self._sim_dosing_hook: Optional[Callable[[Dict[str, Any]], None]] = None
         self._last_sensor_persist_ts: float = 0.0
         self._last_pzem_persist_ts: float = 0.0
+        self._last_esp1_touch_ts: float = 0.0
+        self._last_esp2_touch_ts: float = 0.0
 
         self.client = mqtt.Client(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -123,6 +125,9 @@ class MqttService:
             payload_copy = {**payload, "timestamp": now_iso}
             self.state.latest_quality = payload_copy
             self.state.last_quality_monotonic = now_mono
+            if now_mono - self._last_esp1_touch_ts >= 4.0:
+                self._last_esp1_touch_ts = now_mono
+                self.db.touch_device_online("esp32_1", is_simulation=msg_is_sim)
             self._maybe_persist_water_reading(now_mono)
             self._run_alarm_checks()
             self.state.broadcast_threadsafe("quality", payload_copy)
@@ -131,6 +136,9 @@ class MqttService:
             payload_copy = {**payload, "timestamp": now_iso}
             self.state.latest_flow = payload_copy
             self.state.last_flow_monotonic = now_mono
+            if now_mono - self._last_esp1_touch_ts >= 4.0:
+                self._last_esp1_touch_ts = now_mono
+                self.db.touch_device_online("esp32_1", is_simulation=msg_is_sim)
             self._maybe_persist_water_reading(now_mono)
             self._run_alarm_checks()
             self.state.broadcast_threadsafe("flow", payload_copy)
@@ -139,6 +147,9 @@ class MqttService:
             payload_copy = {**payload, "timestamp": now_iso}
             self.state.latest_pzem = payload_copy
             self.state.last_pzem_monotonic = now_mono
+            if now_mono - self._last_esp2_touch_ts >= 4.0:
+                self._last_esp2_touch_ts = now_mono
+                self.db.touch_device_online("esp32_2", is_simulation=msg_is_sim)
             if now_mono - self._last_pzem_persist_ts >= 3.0:
                 self._last_pzem_persist_ts = now_mono
                 self.db.insert_pzem_reading(payload_copy)
@@ -185,6 +196,7 @@ class MqttService:
                         "request_id": request_id,
                         "message": payload.get("message", "Dihentikan"),
                         "updated_at": now_iso,
+                        "started_mono": None,
                     }
             elif pump_id in self.state.pump_states:
                 self.state.pump_states[pump_id] = {
@@ -194,8 +206,10 @@ class MqttService:
                     "request_id": request_id,
                     "message": payload.get("message", ""),
                     "updated_at": now_iso,
+                    "started_mono": now_mono if pump_state == "running" else None,
                 }
             if request_id:
+                self.state.resolve_dosing_waiter(str(request_id), payload)
                 q = self.state.latest_quality or {}
                 self.db.update_dosing_status_by_request(
                     request_id=str(request_id),

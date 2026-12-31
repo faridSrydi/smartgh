@@ -43,6 +43,7 @@ String g_wifiPass = WIFI_PASS;
 String g_mqttHost = MQTT_HOST;
 uint16_t g_mqttPort = MQTT_PORT;
 String g_serialBuf;
+bool g_serialOverflow = false;
 
 float g_voltage = 0.0f;
 float g_current = 0.0f;
@@ -164,7 +165,8 @@ void updateLcdDisplay(uint32_t nowMs) {
 void onMqttMessage(char* topic, byte* payload, unsigned int length);
 
 void emitMessage(const char* topic, JsonDocument& payloadDoc) {
-  if (g_transportMode == TRANSPORT_USB || g_transportMode == TRANSPORT_AUTO) {
+  // Selalu kirim ke USB Serial agar koneksi kabel data selalu responsif walau NVS disetel ke Wi-Fi
+  {
     JsonDocument wrapper;
     wrapper["node_id"] = NODE_ID;
     wrapper["topic"] = topic;
@@ -194,6 +196,9 @@ void loadNetworkPrefs() {
 }
 
 void applyNetworkConfig() {
+  wifiClient.setTimeout(1);
+  mqttClient.setSocketTimeout(1);
+  mqttClient.setBufferSize(768);
   if (g_transportMode == TRANSPORT_WIFI || g_transportMode == TRANSPORT_AUTO) {
     WiFi.mode(WIFI_STA);
     mqttClient.setServer(g_mqttHost.c_str(), g_mqttPort);
@@ -255,32 +260,48 @@ void handleConfigCommand(JsonVariantConst payload) {
   applyNetworkConfig();
 }
 
+void publishStatus();
+
 void pollSerialCommands() {
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
+    if (c == '\r') continue;
     if (c == '\n') {
-      g_serialBuf.trim();
-      if (g_serialBuf.startsWith("{")) {
-        JsonDocument doc;
-        if (deserializeJson(doc, g_serialBuf) == DeserializationError::Ok) {
-          const char* topic = doc["topic"] | "";
-          if (strcmp(topic, "water/config") == 0 || strcmp(topic, "water/esp32_2/config") == 0) {
-            handleConfigCommand(doc["payload"]);
+      if (!g_serialOverflow) {
+        g_serialBuf.trim();
+        int braceIdx = g_serialBuf.indexOf('{');
+        if (braceIdx >= 0) {
+          String jsonPart = (braceIdx == 0) ? g_serialBuf : g_serialBuf.substring(braceIdx);
+          JsonDocument doc;
+          if (deserializeJson(doc, jsonPart) == DeserializationError::Ok) {
+            const char* topic = doc["topic"] | "";
+            if (strcmp(topic, "water/config") == 0 || strcmp(topic, "water/esp32_2/config") == 0) {
+              handleConfigCommand(doc["payload"]);
+            } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_2/ping") == 0) {
+              publishStatus();
+            }
           }
         }
       }
       g_serialBuf = "";
-    } else if (g_serialBuf.length() < 512) {
-      g_serialBuf += c;
+      g_serialOverflow = false;
+    } else if (!g_serialOverflow) {
+      if (g_serialBuf.length() < 1024) {
+        g_serialBuf += c;
+      } else {
+        g_serialOverflow = true;
+      }
     }
   }
 }
 
 void onMqttMessage(char* topic, byte* payload, unsigned int length) {
-  if (strcmp(topic, "water/esp32_2/config") != 0 && strcmp(topic, "water/config") != 0) return;
   JsonDocument doc;
-  if (deserializeJson(doc, payload, length) == DeserializationError::Ok) {
+  if (deserializeJson(doc, payload, length) != DeserializationError::Ok) return;
+  if (strcmp(topic, "water/esp32_2/config") == 0 || strcmp(topic, "water/config") == 0) {
     handleConfigCommand(doc.as<JsonVariantConst>());
+  } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_2/ping") == 0) {
+    publishStatus();
   }
 }
 
@@ -290,7 +311,7 @@ void ensureWifiMqtt() {
 
   if (WiFi.status() != WL_CONNECTED) {
     static uint32_t lastWifiTry = 0;
-    if (millis() - lastWifiTry > 10000UL) {
+    if (millis() - lastWifiTry > 15000UL) {
       lastWifiTry = millis();
       WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
     }
@@ -298,13 +319,19 @@ void ensureWifiMqtt() {
   }
   if (!mqttClient.connected()) {
     static uint32_t lastMqttTry = 0;
-    if (millis() - lastMqttTry > 5000UL) {
+    if (millis() - lastMqttTry > 15000UL) {
       lastMqttTry = millis();
+      esp_task_wdt_reset();
+      wifiClient.setTimeout(1);
+      mqttClient.setSocketTimeout(1);
       mqttClient.setServer(g_mqttHost.c_str(), g_mqttPort);
       const char* lwt = "{\"node_id\":\"esp32_2\",\"online\":false,\"transport\":\"wifi\"}";
       if (mqttClient.connect("esp32_2_pzem", nullptr, nullptr, "water/esp32_2/status", 1, true, lwt)) {
         mqttClient.subscribe("water/esp32_2/config", 1);
+        mqttClient.subscribe("water/ping", 0);
+        publishStatus();
       }
+      esp_task_wdt_reset();
     }
   }
   mqttClient.loop();
@@ -334,13 +361,26 @@ void publishStatus() {
 
 void readAndPublishPzem() {
   float voltage = pzem.voltage();
-  float current = pzem.current();
-  float power = pzem.power();
-  float energy = pzem.energy();
-  float frequency = pzem.frequency();
-  float pf = pzem.pf();
+  pollSerialCommands();
 
-  bool ok = !isnan(voltage) && !isnan(current) && !isnan(power);
+  // Fail-fast: jika tegangan NAN (AC PZEM belum menyala / UART terputus), lewati 5 pembacaan berikutnya
+  // agar loop tidak tertahan 1.2 detik menunggu timeout Modbus.
+  float current = NAN;
+  float power = NAN;
+  float energy = NAN;
+  float frequency = NAN;
+  float pf = NAN;
+  bool ok = false;
+
+  if (!isnan(voltage)) {
+    current = pzem.current();
+    power = pzem.power();
+    pollSerialCommands();
+    energy = pzem.energy();
+    frequency = pzem.frequency();
+    pf = pzem.pf();
+    ok = !isnan(current) && !isnan(power);
+  }
   g_pzemOk = ok;
 
   JsonDocument doc;
@@ -375,7 +415,9 @@ void setup() {
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);
 
+  Serial.setRxBufferSize(2048);
   Serial.begin(115200);
+  g_serialBuf.reserve(512);
   initLcd();
   playStartupMelody();
 

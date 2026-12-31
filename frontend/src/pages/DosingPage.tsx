@@ -33,7 +33,7 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
   });
   const [logs, setLogs] = useState<DosingLogRow[]>([]);
   const [pumpCals, setPumpCals] = useState<Record<string, CalibrationRow>>({});
-  const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: "ok" | "warn" | "err"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [autoNutMs, setAutoNutMs] = useState<number>(snapshot.settings.auto_nutrient_dose_ms || 1500);
   const [autoPhMs, setAutoPhMs] = useState<number>(snapshot.settings.auto_ph_dose_ms || 1000);
@@ -79,10 +79,19 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
         duration_ms: durations[pumpId],
         reason: "Manual Dose dari dashboard",
       });
-      setFeedback({
-        type: "ok",
-        text: `Perintah dosing ${pumpId} dikirim (${durations[pumpId]} ms ≈ ${res.estimated_volume_ml} mL, ID: ${res.request_id}).`,
-      });
+      if (res.confirmed_by_device === false) {
+        setFeedback({
+          type: "warn",
+          text:
+            res.device_message ||
+            `Perintah ${pumpId} dikirim, tetapi ESP32 #1 belum memberi konfirmasi putaran pompa. Cek koneksi USB/Wi-Fi di menu Perangkat.`,
+        });
+      } else {
+        setFeedback({
+          type: "ok",
+          text: `Pompa ${pumpId} dikonfirmasi berjalan (${durations[pumpId]} ms ≈ ${res.estimated_volume_ml} mL, ID: ${res.request_id}).`,
+        });
+      }
       await loadData();
       onRefresh();
     } catch (e) {
@@ -155,10 +164,19 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
     setFeedback(null);
     try {
       const res = await api.approveRecommendation();
-      setFeedback({
-        type: "ok",
-        text: `Dosis disetujui: ${res.pump_id} (${res.duration_ms} ms ≈ ${res.estimated_volume_ml} mL).`,
-      });
+      if (res.confirmed_by_device === false) {
+        setFeedback({
+          type: "warn",
+          text:
+            res.device_message ||
+            `Dosis ${res.pump_id} dikirim, tetapi ESP32 #1 belum memberi konfirmasi.`,
+        });
+      } else {
+        setFeedback({
+          type: "ok",
+          text: `Dosis disetujui & berjalan: ${res.pump_id} (${res.duration_ms} ms ≈ ${res.estimated_volume_ml} mL).`,
+        });
+      }
       await loadData();
       onRefresh();
     } catch (e) {
@@ -235,6 +253,8 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
           className={`rounded-xl border px-4 py-3 text-sm font-medium ${
             feedback.type === "ok"
               ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+              : feedback.type === "warn"
+              ? "border-amber-300 bg-amber-50 text-amber-900"
               : "border-red-200 bg-red-50 text-red-800"
           }`}
         >
@@ -342,44 +362,8 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
           const mlPerSec = cal ? cal.factor : 0.65;
           const durMs = durations[pump.pump_id] ?? 1500;
           const estMl = ((durMs / 1000) * mlPerSec).toFixed(2);
-          const handleApproveRecommendation = async () => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const res = await api.approveRecommendation();
-      setFeedback({
-        type: "ok",
-        text: `Dosis disetujui: ${res.pump_id} (${res.duration_ms} ms ≈ ${res.estimated_volume_ml} mL).`,
-      });
-      await loadData();
-      onRefresh();
-    } catch (e) {
-      setFeedback({ type: "err", text: (e as Error).message });
-    } finally {
-      setBusy(false);
-    }
-  };
 
-  const handleSaveAutoConfig = async () => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      await api.updateSettings({
-        auto_nutrient_dose_ms: autoNutMs,
-        auto_ph_dose_ms: autoPhMs,
-      });
-      setFeedback({ type: "ok", text: "Durasi dosis otomatis disimpan." });
-      onRefresh();
-    } catch (e) {
-      setFeedback({ type: "err", text: (e as Error).message });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const rec = snapshot.dosing_recommendation;
-
-  return (
+          return (
             <div
               key={pump.pump_id}
               className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
@@ -406,6 +390,12 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
                     {pump.state}
                   </span>
                 </div>
+
+                {(pump.state === "rejected" || pump.state === "error") && pump.message && (
+                  <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-700">
+                    {pump.message}
+                  </div>
+                )}
 
                 <div className="mt-4">
                   <label className="block text-xs font-semibold text-slate-600">

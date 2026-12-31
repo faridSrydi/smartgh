@@ -3,7 +3,7 @@
 
 // ================= NODE IDENTITY =================
 #define NODE_ID "esp32_2"
-#define FIRMWARE_VERSION "1.2.1-ino"
+#define FIRMWARE_VERSION "1.2.2-ino"
 
 // ================= MODE KONEKSI =================
 // TRANSPORT_USB  : Kabel data USB ke Raspberry Pi 5 (pertimbangkan USB isolator utk sisi AC)

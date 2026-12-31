@@ -1,15 +1,16 @@
 /**
- * ESP32 #2 — Electrical Monitoring Node (PZEM-004T V4.0 ONLY) + LCD I2C 16x2
+ * ESP32 #2 — Electrical Monitoring Node (PZEM-004T V4.0 ONLY) + LCD I2C 16x2 (v1.2.2)
  * - Dedicated strictly to AC electrical monitoring via UART2 (GPIO16 RX, GPIO17 TX, 9600 8N1)
- * - Display: LCD I2C 16x2 4-pin (SDA GPIO21, SCL GPIO22, auto-detect 0x27 / 0x3F)
+ * - Display: LCD I2C 16x2 4-pin (SDA GPIO21, SCL GPIO22, auto-detect 0x27 / 0x3F) + Nokia Buzzer (GPIO18)
  * - Contains ZERO pump dosing control logic (Bab 4.1)
- * - Dual Transport: USB Serial NDJSON & Wi-Fi MQTT
+ * - Dual Transport: USB Serial NDJSON (2048B RX buffer, always active) & Wi-Fi MQTT (NVS configurable)
  */
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <LiquidCrystal_I2C.h>
 #include <PZEM004Tv30.h>
+#include <Preferences.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
 #include <Wire.h>
@@ -19,10 +20,18 @@
 PZEM004Tv30 pzem(Serial2, PIN_PZEM_RX, PIN_PZEM_TX);
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
+Preferences g_prefs;
 LiquidCrystal_I2C* g_lcd = nullptr;
 bool g_lcdReady = false;
 
-// Cached latest PZEM readings for LCD display
+uint8_t g_transportMode = TRANSPORT_MODE;
+String g_wifiSsid = WIFI_SSID;
+String g_wifiPass = WIFI_PASS;
+String g_mqttHost = MQTT_HOST;
+uint16_t g_mqttPort = MQTT_PORT;
+String g_serialBuf;
+bool g_serialOverflow = false;
+
 float g_voltage = 0.0f;
 float g_current = 0.0f;
 float g_power = 0.0f;
@@ -42,11 +51,10 @@ bool probeI2cAddr(uint8_t addr) {
   return Wire.endTransmission() == 0;
 }
 
-// ================= BUZZER PASIF (NPN + R 1k) =================
 void buzzerSilence() {
   noTone(PIN_BUZZER);
   pinMode(PIN_BUZZER, OUTPUT);
-  digitalWrite(PIN_BUZZER, LOW); // Pastikan transistor NPN OFF total saat idle
+  digitalWrite(PIN_BUZZER, LOW);
 }
 
 void playToneNote(uint16_t freqHz, uint16_t durationMs, uint16_t gapMs = 20) {
@@ -62,7 +70,6 @@ void playToneNote(uint16_t freqHz, uint16_t durationMs, uint16_t gapMs = 20) {
 #endif
 }
 
-// Melodi startup: Nada Dering Klasik HP Nokia (Gran Vals — Key of A Major)
 void playStartupMelody() {
 #if BUZZER_ENABLED
   const uint16_t notes[] = { 1319, 1175, 740, 831, 1109, 988, 587, 659, 988, 880, 554, 659, 880 };
@@ -123,18 +130,16 @@ void updateLcdDisplay(uint32_t nowMs) {
   }
 
   if (g_lcdPage == 0) {
-    // Halaman 1: Tegangan (V), Arus (A), Daya (W), Faktor Daya (PF)
     snprintf(line0, sizeof(line0), "V:%5.1fV I:%4.2fA", g_voltage, g_current);
     snprintf(line1, sizeof(line1), "P:%5.1fW PF:%4.2f", g_power, g_pf);
   } else {
-    // Halaman 2: Energi (kWh), Frekuensi (Hz), Status Koneksi
     snprintf(line0, sizeof(line0), "E:%5.3fkWh %2.0fHz", g_energy, g_freq);
     const char* linkStr = "USB";
-#if TRANSPORT_MODE == TRANSPORT_WIFI
-    linkStr = mqttClient.connected() ? "WIFI" : "NO-W";
-#elif TRANSPORT_MODE == TRANSPORT_AUTO
-    linkStr = mqttClient.connected() ? "U+WF" : "USB";
-#endif
+    if (g_transportMode == TRANSPORT_WIFI) {
+      linkStr = mqttClient.connected() ? "WIFI" : "NO-W";
+    } else if (g_transportMode == TRANSPORT_AUTO) {
+      linkStr = mqttClient.connected() ? "U+WF" : "USB";
+    }
     snprintf(line1, sizeof(line1), "ESP2  LINK:%-4s", linkStr);
   }
 
@@ -142,8 +147,9 @@ void updateLcdDisplay(uint32_t nowMs) {
   lcdPrintRow(1, line1);
 }
 
+void onMqttMessage(char* topic, byte* payload, unsigned int length);
+
 void emitMessage(const char* topic, JsonDocument& payloadDoc) {
-#if (TRANSPORT_MODE == TRANSPORT_USB) || (TRANSPORT_MODE == TRANSPORT_AUTO)
   {
     JsonDocument wrapper;
     wrapper["node_id"] = NODE_ID;
@@ -152,53 +158,184 @@ void emitMessage(const char* topic, JsonDocument& payloadDoc) {
     serializeJson(wrapper, Serial);
     Serial.println();
   }
-#endif
 
-#if (TRANSPORT_MODE == TRANSPORT_WIFI) || (TRANSPORT_MODE == TRANSPORT_AUTO)
-  if (mqttClient.connected()) {
+  if ((g_transportMode == TRANSPORT_WIFI || g_transportMode == TRANSPORT_AUTO) && mqttClient.connected()) {
     String out;
     serializeJson(payloadDoc, out);
     mqttClient.publish(topic, out.c_str());
   }
-#endif
+}
+
+void loadNetworkPrefs() {
+  g_prefs.begin("gh_net", true);
+  g_transportMode = g_prefs.getUChar("mode", TRANSPORT_MODE);
+  if (g_transportMode < TRANSPORT_USB || g_transportMode > TRANSPORT_AUTO) {
+    g_transportMode = TRANSPORT_USB;
+  }
+  g_wifiSsid = g_prefs.getString("ssid", WIFI_SSID);
+  g_wifiPass = g_prefs.getString("pass", WIFI_PASS);
+  g_mqttHost = g_prefs.getString("host", MQTT_HOST);
+  g_mqttPort = g_prefs.getUShort("port", MQTT_PORT);
+  g_prefs.end();
+}
+
+void applyNetworkConfig() {
+  wifiClient.setTimeout(1);
+  mqttClient.setSocketTimeout(1);
+  mqttClient.setBufferSize(768);
+  if (g_transportMode == TRANSPORT_WIFI || g_transportMode == TRANSPORT_AUTO) {
+    WiFi.mode(WIFI_STA);
+    mqttClient.setServer(g_mqttHost.c_str(), g_mqttPort);
+    mqttClient.setCallback(onMqttMessage);
+    if (g_wifiSsid.length() > 0 && g_wifiSsid != "NAMA_WIFI_LOKAL") {
+      WiFi.disconnect(false);
+      WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
+    }
+  } else {
+    if (mqttClient.connected()) mqttClient.disconnect();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+  }
+}
+
+void handleConfigCommand(JsonVariantConst payload) {
+  String modeStr = payload["mode"] | "usb";
+  uint8_t newMode = TRANSPORT_USB;
+  if (modeStr == "wifi") newMode = TRANSPORT_WIFI;
+  else if (modeStr == "auto") newMode = TRANSPORT_AUTO;
+
+  String ssid = payload["wifi_ssid"] | "";
+  String pass = payload["wifi_pass"] | "";
+  String host = payload["mqtt_host"] | "";
+  uint16_t port = payload["mqtt_port"] | 1883;
+
+  g_transportMode = newMode;
+  if (ssid.length() > 0) g_wifiSsid = ssid;
+  if (pass.length() > 0 || ssid.length() > 0) g_wifiPass = pass;
+  if (host.length() > 0) g_mqttHost = host;
+  if (port > 0) g_mqttPort = port;
+
+  g_prefs.begin("gh_net", false);
+  g_prefs.putUChar("mode", g_transportMode);
+  g_prefs.putString("ssid", g_wifiSsid);
+  g_prefs.putString("pass", g_wifiPass);
+  g_prefs.putString("host", g_mqttHost);
+  g_prefs.putUShort("port", g_mqttPort);
+  g_prefs.end();
+
+  playToneNote(880, 60, 20);
+  playToneNote(1175, 80, 0);
+  buzzerSilence();
+
+  JsonDocument ack;
+  ack["node_id"] = NODE_ID;
+  ack["saved"] = true;
+  ack["mode"] = (g_transportMode == TRANSPORT_WIFI) ? "wifi" : (g_transportMode == TRANSPORT_AUTO ? "auto" : "usb");
+  ack["wifi_ssid"] = g_wifiSsid;
+  ack["mqtt_host"] = g_mqttHost;
+  ack["mqtt_port"] = g_mqttPort;
+  JsonDocument wrapper;
+  wrapper["node_id"] = NODE_ID;
+  wrapper["topic"] = "water/esp32_2/config/ack";
+  wrapper["payload"] = ack.as<JsonVariant>();
+  serializeJson(wrapper, Serial);
+  Serial.println();
+
+  applyNetworkConfig();
+}
+
+void publishStatus();
+
+void pollSerialCommands() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      if (!g_serialOverflow) {
+        g_serialBuf.trim();
+        int braceIdx = g_serialBuf.indexOf('{');
+        if (braceIdx >= 0) {
+          String jsonPart = (braceIdx == 0) ? g_serialBuf : g_serialBuf.substring(braceIdx);
+          JsonDocument doc;
+          if (deserializeJson(doc, jsonPart) == DeserializationError::Ok) {
+            const char* topic = doc["topic"] | "";
+            if (strcmp(topic, "water/config") == 0 || strcmp(topic, "water/esp32_2/config") == 0) {
+              handleConfigCommand(doc["payload"]);
+            } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_2/ping") == 0) {
+              publishStatus();
+            }
+          }
+        }
+      }
+      g_serialBuf = "";
+      g_serialOverflow = false;
+    } else if (!g_serialOverflow) {
+      if (g_serialBuf.length() < 1024) {
+        g_serialBuf += c;
+      } else {
+        g_serialOverflow = true;
+      }
+    }
+  }
+}
+
+void onMqttMessage(char* topic, byte* payload, unsigned int length) {
+  JsonDocument doc;
+  if (deserializeJson(doc, payload, length) != DeserializationError::Ok) return;
+  if (strcmp(topic, "water/esp32_2/config") == 0 || strcmp(topic, "water/config") == 0) {
+    handleConfigCommand(doc.as<JsonVariantConst>());
+  } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_2/ping") == 0) {
+    publishStatus();
+  }
 }
 
 void ensureWifiMqtt() {
-#if (TRANSPORT_MODE == TRANSPORT_WIFI) || (TRANSPORT_MODE == TRANSPORT_AUTO)
+  if (g_transportMode != TRANSPORT_WIFI && g_transportMode != TRANSPORT_AUTO) return;
+  if (g_wifiSsid.length() == 0 || g_wifiSsid == "NAMA_WIFI_LOKAL") return;
+
   if (WiFi.status() != WL_CONNECTED) {
     static uint32_t lastWifiTry = 0;
-    if (millis() - lastWifiTry > 10000UL) {
+    if (millis() - lastWifiTry > 15000UL) {
       lastWifiTry = millis();
-      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
     }
     return;
   }
   if (!mqttClient.connected()) {
     static uint32_t lastMqttTry = 0;
-    if (millis() - lastMqttTry > 5000UL) {
+    if (millis() - lastMqttTry > 15000UL) {
       lastMqttTry = millis();
+      esp_task_wdt_reset();
+      wifiClient.setTimeout(1);
+      mqttClient.setSocketTimeout(1);
+      mqttClient.setServer(g_mqttHost.c_str(), g_mqttPort);
       const char* lwt = "{\"node_id\":\"esp32_2\",\"online\":false,\"transport\":\"wifi\"}";
-      mqttClient.connect("esp32_2_pzem", nullptr, nullptr, "water/esp32_2/status", 1, true, lwt);
+      if (mqttClient.connect("esp32_2_pzem", nullptr, nullptr, "water/esp32_2/status", 1, true, lwt)) {
+        mqttClient.subscribe("water/esp32_2/config", 1);
+        mqttClient.subscribe("water/ping", 0);
+        publishStatus();
+      }
+      esp_task_wdt_reset();
     }
   }
   mqttClient.loop();
-#endif
 }
 
 void publishStatus() {
   JsonDocument doc;
   doc["node_id"] = NODE_ID;
   doc["online"] = true;
-#if TRANSPORT_MODE == TRANSPORT_WIFI
-  doc["transport"] = "wifi";
-#elif TRANSPORT_MODE == TRANSPORT_AUTO
-  doc["transport"] = mqttClient.connected() ? "usb+wifi" : "usb";
-#else
-  doc["transport"] = "usb";
-#endif
+  if (g_transportMode == TRANSPORT_WIFI) {
+    doc["transport"] = "wifi";
+  } else if (g_transportMode == TRANSPORT_AUTO) {
+    doc["transport"] = mqttClient.connected() ? "usb+wifi" : "usb";
+  } else {
+    doc["transport"] = "usb";
+  }
   doc["uptime_s"] = millis() / 1000UL;
   if (WiFi.status() == WL_CONNECTED) {
     doc["rssi_dbm"] = WiFi.RSSI();
+    doc["wifi_ip"] = WiFi.localIP().toString();
   }
   doc["firmware"] = FIRMWARE_VERSION;
   doc["lcd_ready"] = g_lcdReady;
@@ -208,13 +345,24 @@ void publishStatus() {
 
 void readAndPublishPzem() {
   float voltage = pzem.voltage();
-  float current = pzem.current();
-  float power = pzem.power();
-  float energy = pzem.energy();
-  float frequency = pzem.frequency();
-  float pf = pzem.pf();
+  pollSerialCommands();
 
-  bool ok = !isnan(voltage) && !isnan(current) && !isnan(power);
+  float current = NAN;
+  float power = NAN;
+  float energy = NAN;
+  float frequency = NAN;
+  float pf = NAN;
+  bool ok = false;
+
+  if (!isnan(voltage)) {
+    current = pzem.current();
+    power = pzem.power();
+    pollSerialCommands();
+    energy = pzem.energy();
+    frequency = pzem.frequency();
+    pf = pzem.pf();
+    ok = !isnan(current) && !isnan(power);
+  }
   g_pzemOk = ok;
 
   JsonDocument doc;
@@ -231,7 +379,7 @@ void readAndPublishPzem() {
     doc["power_w"] = roundf(g_power * 10.0f) / 10.0f;
     doc["energy_kwh"] = roundf(g_energy * 1000.0f) / 1000.0f;
     doc["frequency_hz"] = roundf(g_freq * 10.0f) / 10.0f;
-    doc["power_factor"] = roundf(g_pf * 100.0f) / 100.0f;
+    doc["power_factor"] = roundf(g_pf * 100.0f) / 1000.0f;
   } else {
     doc["voltage_v"] = 0.0f;
     doc["current_a"] = 0.0f;
@@ -249,11 +397,12 @@ void setup() {
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);
 
+  Serial.setRxBufferSize(2048);
   Serial.begin(115200);
+  g_serialBuf.reserve(512);
   initLcd();
   playStartupMelody();
 
-  // Kompatibel ESP32 Arduino Core 2.x dan 3.x
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
   esp_task_wdt_config_t wdtCfg = { .timeout_ms = 10000, .idle_core_mask = 0, .trigger_panic = true };
   esp_task_wdt_reconfigure(&wdtCfg);
@@ -263,16 +412,15 @@ void setup() {
   esp_task_wdt_add(NULL);
 #endif
 
-#if (TRANSPORT_MODE == TRANSPORT_WIFI) || (TRANSPORT_MODE == TRANSPORT_AUTO)
-  WiFi.mode(WIFI_STA);
-  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
-#endif
+  loadNetworkPrefs();
+  applyNetworkConfig();
 
   publishStatus();
 }
 
 void loop() {
   esp_task_wdt_reset();
+  pollSerialCommands();
   ensureWifiMqtt();
 
   uint32_t now = millis();

@@ -601,6 +601,30 @@ class Database:
                 ),
             )
 
+    def touch_device_online(self, node_id: str, is_simulation: bool = False) -> None:
+        """Refresh last_seen & mark node online on incoming telemetry without overwriting transport/firmware."""
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO device_status (
+                    node_id, online, transport, uptime_s, rssi_dbm, firmware, last_seen, is_simulation
+                ) VALUES (?, 1, 'usb', 0, NULL, '', ?, ?)
+                ON CONFLICT(node_id) DO UPDATE SET
+                    online = 1,
+                    last_seen = excluded.last_seen,
+                    is_simulation = excluded.is_simulation
+                """,
+                (node_id, now, int(bool(is_simulation))),
+            )
+
+    def mark_all_devices_offline(self, is_simulation: bool = False) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE device_status SET online = 0 WHERE is_simulation = ?",
+                (int(bool(is_simulation)),),
+            )
+
     def get_devices(self, is_simulation: Optional[bool] = None) -> List[Dict[str, Any]]:
         with self.connect() as conn:
             if is_simulation is None:
@@ -610,14 +634,25 @@ class Database:
                     "SELECT * FROM device_status WHERE is_simulation = ? ORDER BY node_id",
                     (int(is_simulation),),
                 ).fetchall()
-        return [
-            {
-                **dict(r),
-                "online": bool(r["online"]),
-                "is_simulation": bool(r["is_simulation"]),
-            }
-            for r in rows
-        ]
+        now_dt = datetime.now(timezone.utc)
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            is_online = bool(r["online"])
+            if is_online and r["last_seen"]:
+                try:
+                    seen_dt = datetime.strptime(r["last_seen"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    if (now_dt - seen_dt).total_seconds() > 45.0:
+                        is_online = False
+                except Exception:
+                    pass
+            out.append(
+                {
+                    **dict(r),
+                    "online": is_online,
+                    "is_simulation": bool(r["is_simulation"]),
+                }
+            )
+        return out
 
     def clear_simulated_devices(self) -> None:
         with self.connect() as conn:

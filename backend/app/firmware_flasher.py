@@ -17,7 +17,7 @@ import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from serial.tools import list_ports
 
@@ -254,9 +254,10 @@ def save_uploaded_binary(
 class FirmwareFlashManager:
     """Runs one background ESP32 probe or flash subprocess with live log streaming."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_job_finished: Optional[Callable[[Optional[str]], None]] = None) -> None:
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._task: Optional[asyncio.Task] = None
+        self._on_job_finished = on_job_finished
         self.job: Dict[str, Any] = {
             "status": "idle",
             "action": None,
@@ -448,8 +449,14 @@ class FirmwareFlashManager:
             self.job["error"] = str(exc)
             self._append_log(f"ERROR: {exc}")
         finally:
+            finished_port = self.job.get("port")
             self.job["finished_at"] = _utc_now()
             self._proc = None
+            if self._on_job_finished:
+                try:
+                    self._on_job_finished(finished_port)
+                except Exception:
+                    pass
 
     async def cancel(self) -> Dict[str, Any]:
         if self._proc and self._proc.returncode is None:
