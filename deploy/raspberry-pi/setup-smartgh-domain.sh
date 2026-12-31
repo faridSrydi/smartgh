@@ -120,7 +120,8 @@ EOF
 fi
 
 echo ""
-echo "=== [4/4] Pasang & Jalankan systemd service Caddy ==="
+echo "=== [4/4] Matikan web server lama (nginx/apache2 jika ada) & Jalankan Caddy ==="
+systemctl disable --now nginx apache2 2>/dev/null || true
 ENV_LINE=""
 if [[ -f /etc/caddy/cloudflare.env ]]; then
   ENV_LINE="EnvironmentFile=/etc/caddy/cloudflare.env"
