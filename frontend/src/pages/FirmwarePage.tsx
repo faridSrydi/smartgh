@@ -21,12 +21,18 @@ import type {
   ConnectionStatusResponse,
   FirmwareJob,
   FirmwareStatusResponse,
+  SystemUpdateJob,
+  SystemUpdateStatusResponse,
 } from "../types";
 
 export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const [section, setSection] = useState<"connect" | "flash">("connect");
   const [confirmClearDb, setConfirmClearDb] = useState(false);
   const [clearingDb, setClearingDb] = useState(false);
+  const [sysUpdate, setSysUpdate] = useState<SystemUpdateStatusResponse | null>(null);
+  const [updateJob, setUpdateJob] = useState<SystemUpdateJob | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [restartingWait, setRestartingWait] = useState(false);
   const [connStatus, setConnStatus] = useState<ConnectionStatusResponse | null>(null);
   const [status, setStatus] = useState<FirmwareStatusResponse | null>(null);
   const [selectedPort, setSelectedPort] = useState<string>("");
@@ -57,13 +63,18 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const loadAll = useCallback(async () => {
     setScanning(true);
     try {
-      const [fw, conn] = await Promise.all([
+      const [fw, conn, upd] = await Promise.all([
         api.getFirmwareStatus(),
         api.getConnectionsStatus(),
+        api.getSystemUpdateStatus().catch(() => null),
       ]);
       setStatus(fw);
       setConnStatus(conn);
       setJob(fw.job);
+      if (upd) {
+        setSysUpdate(upd);
+        setUpdateJob(upd.job);
+      }
 
       const firstPort = conn.ports[0]?.device || fw.ports[0]?.device || "";
       setSelectedPort((prev) =>
@@ -109,6 +120,67 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   useEffect(() => {
     logEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [job?.logs.length]);
+
+  // Poll OTA GitHub update progress & handle automatic systemd restart recovery
+  useEffect(() => {
+    if (!updateJob || (updateJob.status !== "running" && !restartingWait)) return;
+    let sawDown = false;
+    const id = window.setInterval(async () => {
+      try {
+        const st = await api.getSystemUpdateStatus();
+        setSysUpdate(st);
+        setUpdateJob(st.job);
+        if (restartingWait && (sawDown || st.job.status === "idle")) {
+          window.clearInterval(id);
+          window.location.reload();
+          return;
+        }
+        if (st.job.status === "success" && st.job.will_restart) {
+          setRestartingWait(true);
+        }
+      } catch {
+        // Backend is restarting via systemd
+        sawDown = true;
+        setRestartingWait(true);
+      }
+    }, 1200);
+    return () => window.clearInterval(id);
+  }, [updateJob?.status, restartingWait]);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setNotice(null);
+    try {
+      const res = await api.checkSystemUpdate();
+      setSysUpdate(res);
+      setUpdateJob(res.job);
+      if (res.last_check?.up_to_date) {
+        setNotice({
+          type: "ok",
+          text: `Server sudah menggunakan versi paling baru dari GitHub (commit ${res.last_check.local_commit}).`,
+        });
+      } else if (res.last_check) {
+        setNotice({
+          type: "ok",
+          text: `Tersedia ${res.last_check.behind_count} pembaruan baru di GitHub (${res.last_check.local_commit} → ${res.last_check.remote_commit}). Klik "Update Server Sekarang" untuk memasang.`,
+        });
+      }
+    } catch (e) {
+      setNotice({ type: "err", text: (e as Error).message });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleRunSystemUpdate = async () => {
+    setNotice(null);
+    try {
+      const nextJob = await api.runSystemUpdate();
+      setUpdateJob(nextJob);
+    } catch (e) {
+      setNotice({ type: "err", text: (e as Error).message });
+    }
+  };
 
   const handleConnectUsb = async (port: string) => {
     setBusyPort(port);
@@ -838,6 +910,105 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
           </div>
         </div>
       )}
+      {/* ==================== UPDATE SERVER DARI GITHUB (OTA TANPA SSH/LAYAR) ==================== */}
+      <div className="rounded-2xl border border-teal-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Download className="h-4 w-4 text-teal-700" /> Update Server dari GitHub (Tanpa Layar / SSH)
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Menarik kode &amp; file firmware <code>.bin</code> terbaru dari GitHub, membangun ulang tampilan web, lalu merestart service Raspberry Pi otomatis. Data database tetap aman.
+            </p>
+            {sysUpdate?.version?.commit && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono font-bold text-slate-800">
+                  Versi aktif: {sysUpdate.version.commit} ({sysUpdate.version.branch || "main"})
+                </span>
+                {sysUpdate.version.subject && (
+                  <span className="text-slate-500">{sysUpdate.version.subject}</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingUpdate || updateJob?.status === "running" || restartingWait}
+              onClick={handleCheckUpdate}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+              {checkingUpdate ? "Mengecek..." : "Cek Pembaruan"}
+            </button>
+            <button
+              type="button"
+              disabled={updateJob?.status === "running" || restartingWait}
+              onClick={handleRunSystemUpdate}
+              className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
+            >
+              <Download className="h-4 w-4" />
+              {restartingWait
+                ? "Merestart Server..."
+                : updateJob?.status === "running"
+                ? "Sedang Mengupdate..."
+                : "Update Server Sekarang"}
+            </button>
+          </div>
+        </div>
+
+        {sysUpdate?.last_check && sysUpdate.last_check.pending_commits.length > 0 && (
+          <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3 text-xs">
+            <div className="font-bold text-teal-900">
+              Pembaruan tersedia di GitHub ({sysUpdate.last_check.behind_count} commit):
+            </div>
+            <ul className="mt-1.5 space-y-0.5 font-mono text-[11px] text-teal-800">
+              {sysUpdate.last_check.pending_commits.map((c, idx) => (
+                <li key={idx}>• {c}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {updateJob && updateJob.status !== "idle" && (
+          <div className="space-y-2 border-t border-slate-100 pt-3">
+            <div className="flex items-center justify-between text-xs font-semibold">
+              <span className="text-slate-800">
+                {restartingWait
+                  ? "Merestart service Raspberry Pi... halaman akan dimuat ulang otomatis."
+                  : updateJob.step || updateJob.status.toUpperCase()}
+              </span>
+              <span>{updateJob.progress}%</span>
+            </div>
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  updateJob.status === "error"
+                    ? "bg-red-500"
+                    : updateJob.status === "success"
+                    ? "bg-emerald-500"
+                    : "bg-teal-600"
+                }`}
+                style={{ width: `${updateJob.progress}%` }}
+              />
+            </div>
+            {updateJob.error && (
+              <p className="text-xs font-medium text-red-700">{updateJob.error}</p>
+            )}
+            {updateJob.logs.length > 0 && (
+              <div className="max-h-44 overflow-y-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+                {updateJob.logs.map((ln, idx) => (
+                  <div key={idx} className="whitespace-pre-wrap break-all">
+                    {ln}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* ==================== ZONA PEMELIHARAAN: BERSIHKAN DATABASE ==================== */}
       <div className="rounded-2xl border border-red-200 bg-red-50/60 p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4">

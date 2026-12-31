@@ -419,3 +419,40 @@ export interface ConnectionStatusResponse {
   mqtt_port: number;
   devices: DeviceStatus[];
 }
+
+export interface GitVersionInfo {
+  git_available: boolean;
+  branch: string | null;
+  commit: string | null;
+  subject: string;
+  committed_at: string | null;
+}
+
+export interface SystemUpdateCheckInfo {
+  checked_at: string;
+  branch: string;
+  local_commit: string;
+  remote_commit: string;
+  behind_count: number;
+  up_to_date: boolean;
+  pending_commits: string[];
+}
+
+export interface SystemUpdateJob {
+  status: "idle" | "running" | "success" | "error";
+  step: string | null;
+  progress: number;
+  logs: string[];
+  started_at: string | null;
+  finished_at: string | null;
+  old_commit: string | null;
+  new_commit: string | null;
+  will_restart: boolean;
+  error: string | null;
+}
+
+export interface SystemUpdateStatusResponse {
+  version: GitVersionInfo;
+  last_check: SystemUpdateCheckInfo | null;
+  job: SystemUpdateJob;
+}

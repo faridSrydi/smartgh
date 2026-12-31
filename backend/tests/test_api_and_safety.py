@@ -636,3 +636,10 @@ def test_hardware_dosing_ack_verification_usb_fallback_and_stuck_pump_expiry(tmp
         assert sent_to == ["COM_NEW"]
         serial_mgr._workers.clear()
 
+        # 6. Verify GitHub OTA system update status endpoint reports current git commit
+        upd_st = client.get("/api/system/update/status")
+        assert upd_st.status_code == 200
+        upd_body = upd_st.json()
+        assert upd_body["job"]["status"] == "idle"
+        assert "git_available" in upd_body["version"]
+

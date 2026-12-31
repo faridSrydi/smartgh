@@ -16,6 +16,8 @@ import type {
   SensorHistoryRow,
   SerialPortInfo,
   SystemSnapshot,
+  SystemUpdateJob,
+  SystemUpdateStatusResponse,
 } from "./types";
 
 const TOKEN_STORAGE_KEY = "smartgh_token";
@@ -89,6 +91,16 @@ export const api = {
   },
   resetDatabase: () =>
     request<{ cleared: boolean; deleted: Record<string, number> }>("/api/system/reset-db", {
+      method: "POST",
+    }),
+  getSystemUpdateStatus: () =>
+    request<SystemUpdateStatusResponse>("/api/system/update/status"),
+  checkSystemUpdate: () =>
+    request<SystemUpdateStatusResponse>("/api/system/update/check", {
+      method: "POST",
+    }),
+  runSystemUpdate: () =>
+    request<SystemUpdateJob>("/api/system/update/run", {
       method: "POST",
     }),
 

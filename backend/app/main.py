@@ -63,6 +63,7 @@ from .schemas import (
 from .serial_manager import SerialConnectionManager
 from .simulator import DummySimulator
 from .state import LiveState
+from .system_updater import SystemUpdateManager
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -81,6 +82,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     flasher = FirmwareFlashManager(
         on_job_finished=lambda port: serial_mgr.resume_port_auto_connect(port) if port else None
     )
+    updater = SystemUpdateManager()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -288,6 +290,25 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     @app.get("/api/health")
     def health():
         return {"status": "ok", "mqtt_connected": state.mqtt_connected}
+
+    @app.get("/api/system/update/status")
+    def system_update_status():
+        return updater.get_status()
+
+    @app.post("/api/system/update/check")
+    async def system_update_check():
+        try:
+            check = await updater.check_remote("main")
+            return {**updater.get_status(), "last_check": check}
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/system/update/run")
+    async def system_update_run():
+        try:
+            return await updater.start_update("main")
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/system/reset-db")
     def reset_database():
