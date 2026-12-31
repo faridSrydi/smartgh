@@ -60,8 +60,20 @@ Detail lengkap tersedia di [`docs/wiring-lengkap.md`](docs/wiring-lengkap.md) da
 
 ## Menjalankan di Laptop Windows (Development / Uji Lokal)
 
-```cat /etc/caddy/Caddyfile
-sudo journalctl -u caddy -n 25 --no-pager
+```
+
+sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOF'
+smartgh.web.id {
+    tls {
+        dns cloudflare {env.CF_API_TOKEN}
+        resolvers 1.1.1.1
+    }
+    reverse_proxy 127.0.0.1:8000
+}
+EOF
+sudo systemctl restart caddy
+sleep 15
+sudo journalctl -u caddy -n 15 --no-pager
 ```
 Lalu buka **http://localhost:8000** dan login.
 
