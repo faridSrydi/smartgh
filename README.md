@@ -9,8 +9,17 @@
 Buka Terminal di **Raspberry Pi 5** (Raspberry Pi OS 64-bit) lalu jalankan **1 perintah ini saja** *(langsung memasang server lokal, MQTT, Kiosk App, Cloudflare Tunnel online, serta Caddy HTTPS + dnsmasq offline untuk `https://smartgh.web.id` tanpa perlu input manual)*:
 
 ```bash
-git clone https://github.com/faridSrydi/smartgh.git ~/smartgh && cd ~/smartgh && bash deploy/raspberry-pi/install.sh && sudo reboot
-```
+# 1. Lihat proses apa yang sedang pegang port 80, 443, dan 8000
+sudo ss -tulpn | grep -E ':80|:443|:8000'
+
+# 2. Matikan web server lama (nginx / apache2)
+sudo systemctl disable --now nginx apache2 2>/dev/null || true
+
+# 3. Nyalakan ulang backend kita, Caddy, dan Cloudflare Tunnel
+sudo systemctl restart smart-greenhouse-backend caddy cloudflared
+
+# 4. Cek statusnya
+sudo systemctl status smart-greenhouse-backend caddy cloudflared --no-pager```
 
 > **1 langkah di Router Wi-Fi lokal (agar `https://smartgh.web.id` juga jalan saat internet mati):** atur **Primary DNS** di menu DHCP Router ke **IP lokal Raspberry Pi 5** *(kosongkan Secondary DNS)*.
 
