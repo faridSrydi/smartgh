@@ -677,15 +677,15 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       {/* ==================== TAB 1: WI-FI RASPBERRY PI & KONEKSI USB ==================== */}
       {section === "connect" && (
         <div className="space-y-5">
-          {/* Card 1: Raspberry Pi Wi-Fi & Auto-Hotspot Offline */}
+          {/* Card 1: Wi-Fi & Hotspot */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Wifi className="h-4 w-4 text-teal-700" /> Wi-Fi &amp; Hotspot Offline Raspberry Pi
+                  <Wifi className="h-4 w-4 text-teal-700" /> Wi-Fi &amp; Hotspot
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Pindah jaringan Wi-Fi tanpa layar &amp; tanpa terminal. Jika tidak ada Wi-Fi di lokasi, Raspberry Pi otomatis memancarkan Hotspot <strong>{piWifi?.hotspot_ssid || "SmartGreenhouse"}</strong> (password: <code>{piWifi?.hotspot_pass || "smartgh423"}</code>) agar dashboard tetap bisa dibuka offline di <strong>https://smartgh.web.id</strong>.
+                  Atur jaringan Wi-Fi atau gunakan Hotspot <strong>{piWifi?.hotspot_ssid || "SmartGreenhouse"}</strong> saat offline.
                 </p>
               </div>
               <span
@@ -700,10 +700,10 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 {piWifi?.mode === "wifi"
                   ? `Wi-Fi: ${piWifi.current_ssid || "Terhubung"}`
                   : piWifi?.mode === "hotspot"
-                  ? `Mode Hotspot: ${piWifi.hotspot_ssid}`
+                  ? `Hotspot: ${piWifi.hotspot_ssid}`
                   : piWifi?.available
                   ? "Belum Tersambung"
-                  : "Server Non-Pi"}
+                  : "Tidak Tersedia"}
               </span>
             </div>
 
@@ -862,15 +862,15 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             )}
           </div>
 
-          {/* Card 2: Koneksi Kabel USB ESP32 */}
+          {/* Card 2: Koneksi USB */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Usb className="h-4 w-4 text-teal-700" /> Koneksi Kabel USB ESP32
+                  <Usb className="h-4 w-4 text-teal-700" /> Koneksi USB
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  ESP32 #1 dan ESP32 #2 otomatis terdeteksi saat dicolok lewat kabel data USB.
+                  Hubungkan kontroler air dan monitor listrik melalui kabel USB.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -959,7 +959,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 onClick={() => setShowEspWifiForm(!showEspWifiForm)}
                 className="flex w-full items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900"
               >
-                <span>Pengaturan Lanjutan: Mode Wi-Fi / MQTT untuk ESP32 (Opsional)</span>
+                <span>Pengaturan Wi-Fi Kontroler (Opsional)</span>
                 {showEspWifiForm ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
               </button>
 
@@ -1097,15 +1097,15 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       {/* ==================== TAB 2: TUKAR PIN & INSTALL FIRMWARE ==================== */}
       {section === "flash" && (
         <div className="space-y-5">
-          {/* Card 1: Tukar Pin GPIO Pompa Dosing & Pilot Lamp */}
+          {/* Card 1: Pengaturan Pin Pompa & Lampu */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Cpu className="h-4 w-4 text-teal-700" /> Tukar Pin Pompa Dosing &amp; Lampu Pilot (Tanpa Solder Ulang)
+                  <Cpu className="h-4 w-4 text-teal-700" /> Pengaturan Pin Pompa &amp; Lampu
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Tukar pin bila kabel pompa atau warna lampu pilot terbalik. Tersimpan permanen di memori ESP32 #1 (`v1.4.3+`).
+                  Sesuaikan posisi pin pompa dan warna lampu indikator.
                 </p>
               </div>
               <button
@@ -1121,13 +1121,13 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             <div className="grid gap-4 md:grid-cols-2">
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
                 <div className="text-xs font-bold uppercase text-slate-600">
-                  3 Pompa Dosing (GPIO 25 / 26 / 33)
+                  Pompa Dosing
                 </div>
                 {(
                   [
-                    { key: "pump_nutrient_a", label: "Pompa Nutrisi A", hint: "Bawaan: GPIO 25" },
-                    { key: "pump_nutrient_b", label: "Pompa Nutrisi B", hint: "Bawaan: GPIO 26" },
-                    { key: "pump_ph_down", label: "Pompa pH Down", hint: "Bawaan: GPIO 33" },
+                    { key: "pump_nutrient_a", label: "Pompa Nutrisi A", hint: "Default: GPIO 25" },
+                    { key: "pump_nutrient_b", label: "Pompa Nutrisi B", hint: "Default: GPIO 26" },
+                    { key: "pump_ph_down", label: "Pompa pH Down", hint: "Default: GPIO 33" },
                   ] as const
                 ).map((item) => (
                   <div
@@ -1155,13 +1155,13 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
                 <div className="text-xs font-bold uppercase text-slate-600">
-                  3 Lampu Pilot (GPIO 13 / 19 / 23)
+                  Lampu Indikator
                 </div>
                 {(
                   [
-                    { key: "lamp_red", label: "Merah (pH Down)", dot: "bg-red-500", hint: "Bawaan: GPIO 13" },
-                    { key: "lamp_yellow", label: "Kuning (Nutrisi A)", dot: "bg-amber-400", hint: "Bawaan: GPIO 19" },
-                    { key: "lamp_green", label: "Hijau (Nutrisi B)", dot: "bg-emerald-500", hint: "Bawaan: GPIO 23" },
+                    { key: "lamp_red", label: "Merah (pH Down)", dot: "bg-red-500", hint: "Default: GPIO 13" },
+                    { key: "lamp_yellow", label: "Kuning (Nutrisi A)", dot: "bg-amber-400", hint: "Default: GPIO 19" },
+                    { key: "lamp_green", label: "Hijau (Nutrisi B)", dot: "bg-emerald-500", hint: "Default: GPIO 23" },
                   ] as const
                 ).map((item) => (
                   <div
@@ -1212,15 +1212,15 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             </div>
           </div>
 
-          {/* Card 2: Install Firmware (.bin) */}
+          {/* Card 2: Install Firmware */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Download className="h-4 w-4 text-teal-700" /> Install Firmware ESP32 (.bin)
+                  <Download className="h-4 w-4 text-teal-700" /> Firmware Perangkat
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Pilih port USB, pilih ESP32 #1 atau #2, lalu klik Install. Port otomatis disambungkan kembali setelah selesai.
+                  Pasang firmware terbaru ke perangkat melalui USB.
                 </p>
               </div>
               <div className="flex flex-wrap gap-1.5 text-[11px]">
@@ -1384,10 +1384,10 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <Terminal className="h-4 w-4 text-teal-700" /> Terminal Server ({termInfo?.user || "pi"}@{termInfo?.host || "smartgh"})
+                <Terminal className="h-4 w-4 text-teal-700" /> Terminal ({termInfo?.user || "pi"}@{termInfo?.host || "smartgh"})
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Jalankan perintah langsung di Raspberry Pi tanpa SSH dan tanpa password tambahan.
+                Jalankan perintah sistem secara langsung.
               </p>
             </div>
             <button
@@ -1510,15 +1510,15 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       {/* ==================== TAB 4: SISTEM, UPDATE GITHUB & RESET DB ==================== */}
       {section === "system" && (
         <div className="space-y-5">
-          {/* Card 1: Update Server dari GitHub */}
+          {/* Card 1: Pembaruan Sistem */}
           <div className="rounded-2xl border border-teal-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Download className="h-4 w-4 text-teal-700" /> Update Server dari GitHub (1-Klik Anti-502)
+                  <Download className="h-4 w-4 text-teal-700" /> Pembaruan Sistem
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Otomatis menarik kode &amp; firmware terbaru, memverifikasi syntax Python (auto-rollback bila rusak), membangun ulang web, dan merestart service secara halus.
+                  Perbarui aplikasi dan firmware ke versi terbaru dari GitHub.
                 </p>
                 {sysUpdate?.version?.commit && (
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
@@ -1607,15 +1607,15 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             )}
           </div>
 
-          {/* Card 2: Bersihkan Semua Database */}
+          {/* Card 2: Reset Data */}
           <div className="rounded-2xl border border-red-200 bg-red-50/60 p-5 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-bold text-red-900">
-                  <Trash2 className="h-4 w-4 text-red-600" /> Bersihkan Semua Database
+                  <Trash2 className="h-4 w-4 text-red-600" /> Reset Data
                 </h3>
                 <p className="mt-1 text-xs text-red-800/85">
-                  Menghapus riwayat sensor, listrik, log dosing, alarm, tanaman, dan siklus LCA. Pengaturan login &amp; mapping pin ESP32 tetap aman.
+                  Hapus seluruh riwayat sensor, listrik, dosing, alarm, dan data tanaman.
                 </p>
               </div>
               {!confirmClearDb ? (

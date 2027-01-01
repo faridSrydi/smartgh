@@ -23,12 +23,23 @@ AP_IP = "10.42.0.1"
 WIFI_IFACE = "wlan0"
 
 
+def _find_nmcli() -> Optional[str]:
+    found = shutil.which("nmcli")
+    if found:
+        return found
+    for candidate in ("/usr/bin/nmcli", "/bin/nmcli"):
+        if shutil.which(candidate):
+            return candidate
+    return None
+
+
 def _nmcli_available() -> bool:
-    return sys.platform.startswith("linux") and shutil.which("nmcli") is not None
+    return sys.platform.startswith("linux") and _find_nmcli() is not None
 
 
 def _run_nmcli(args: List[str], use_sudo: bool = False, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
-    cmd = (["sudo", "-n", "nmcli"] if use_sudo else ["nmcli"]) + args
+    nmcli_bin = _find_nmcli() or "nmcli"
+    cmd = (["sudo", "-n", nmcli_bin] if use_sudo else [nmcli_bin]) + args
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
@@ -62,7 +73,7 @@ def get_wifi_status_sync() -> Dict[str, Any]:
         "hotspot_ssid": AP_SSID,
         "hotspot_pass": AP_PASS,
         "hotspot_ip": AP_IP,
-        "note": "Manajemen Wi-Fi otomatis aktif saat berjalan di Raspberry Pi 5 (Linux NetworkManager).",
+        "note": "Pengaturan Wi-Fi hanya aktif pada perangkat utama.",
     }
     if not _nmcli_available():
         return base

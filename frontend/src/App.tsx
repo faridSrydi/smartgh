@@ -27,15 +27,15 @@ import { WaterQualityPage } from "./pages/WaterQualityPage";
 import type { SystemSnapshot } from "./types";
 
 const NAV_ITEMS = [
-  { id: "overview", label: "Ringkasan", subtitle: "Pantau kondisi air, listrik, dan pompa secara langsung", icon: LayoutDashboard },
-  { id: "water", label: "Kualitas Air", subtitle: "Grafik pH, TDS, suhu udara, dan kalibrasi sensor", icon: Droplets },
-  { id: "dosing", label: "Dosing", subtitle: "Kontrol pompa nutrisi, mode otomatis, dan keamanan", icon: FlaskConical },
-  { id: "electrical", label: "Listrik", subtitle: "Pemantauan tegangan, arus, daya, dan energi AC", icon: Zap },
-  { id: "flow", label: "Aliran", subtitle: "Debit sirkulasi air dan total volume aliran", icon: Waves },
-  { id: "profiles", label: "Tanaman", subtitle: "Atur target pH, TDS, dan fase pertumbuhan tanaman", icon: Sprout },
-  { id: "lca", label: "Analisis LCA", subtitle: "Evaluasi keberlanjutan, emisi karbon, dan efisiensi biaya", icon: Leaf },
-  { id: "alarms", label: "Alarm", subtitle: "Peringatan sensor dan riwayat notifikasi sistem", icon: Bell },
-  { id: "firmware", label: "Perangkat", subtitle: "Wi-Fi, koneksi USB, tukar pin, firmware, dan terminal", icon: Cpu },
+  { id: "overview", label: "Ringkasan", subtitle: "Kondisi air, listrik, dan pompa saat ini", icon: LayoutDashboard },
+  { id: "water", label: "Kualitas Air", subtitle: "Grafik pH, TDS, udara, dan kalibrasi", icon: Droplets },
+  { id: "dosing", label: "Dosing", subtitle: "Kontrol pompa nutrisi dan keamanan", icon: FlaskConical },
+  { id: "electrical", label: "Listrik", subtitle: "Pemantauan tegangan, arus, daya, dan energi", icon: Zap },
+  { id: "flow", label: "Aliran", subtitle: "Debit dan volume sirkulasi air", icon: Waves },
+  { id: "profiles", label: "Tanaman", subtitle: "Target pH, TDS, dan fase tanaman", icon: Sprout },
+  { id: "lca", label: "Analisis LCA", subtitle: "Emisi karbon, biaya, dan efisiensi", icon: Leaf },
+  { id: "alarms", label: "Alarm", subtitle: "Peringatan dan riwayat sistem", icon: Bell },
+  { id: "firmware", label: "Perangkat", subtitle: "Wi-Fi, USB, pin, firmware, dan sistem", icon: Cpu },
 ];
 
 const MOBILE_PRIMARY_IDS = ["overview", "water", "dosing", "firmware"];
