@@ -182,20 +182,23 @@ export default function App() {
   );
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="sticky top-0 z-20 bg-pine text-white shadow-sm">
-        <div className="mx-auto flex max-w-7xl items-center gap-2.5 px-4 py-3 sm:gap-3">
+    <div className="flex min-h-screen w-full max-w-full flex-col overflow-x-clip">
+      <header className="sticky top-0 z-20 w-full bg-pine text-white shadow-sm">
+        <div className="mx-auto flex max-w-7xl items-center gap-1.5 px-3 py-2.5 sm:gap-3 sm:px-4 sm:py-3">
           <button
             type="button"
             onClick={() => setTab("overview")}
-            className="flex flex-1 items-center gap-2.5 text-left"
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
           >
-            <span className="rounded-full bg-lime p-2 text-pine">
+            <span className="shrink-0 rounded-full bg-lime p-1.5 text-pine sm:p-2">
               <Sprout className="h-4 w-4" />
             </span>
-            <div>
-              <div className="text-sm font-bold leading-tight sm:text-base">Smart Greenhouse</div>
-              <div className="hidden text-[11px] text-white/60 sm:block">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold leading-tight sm:text-base">
+                <span className="sm:hidden">SmartGH</span>
+                <span className="hidden sm:inline">Smart Greenhouse</span>
+              </div>
+              <div className="hidden truncate text-[11px] text-white/60 sm:block">
                 {snapshot?.active_profile?.plant_name
                   ? `Tanaman aktif: ${snapshot.active_profile.plant_name}`
                   : "Sistem Monitoring & Dosing Otomatis"}
@@ -214,7 +217,7 @@ export default function App() {
           <button
             onClick={() => setTab("alarms")}
             aria-label="Alarm"
-            className="relative rounded-full bg-white/10 p-2 hover:bg-white/20"
+            className="relative shrink-0 rounded-full bg-white/10 p-1.5 hover:bg-white/20 sm:p-2"
           >
             <Bell className="h-4 w-4" />
             {(snapshot?.unacked_alarm_count ?? 0) > 0 && (
@@ -227,13 +230,13 @@ export default function App() {
           <div
             role="group"
             aria-label="Mode Operasi"
-            className="flex items-center rounded-full border border-white/15 bg-white/10 p-0.5 text-xs font-semibold"
+            className="flex shrink-0 items-center rounded-full border border-white/15 bg-white/10 p-0.5 text-[11px] font-semibold sm:text-xs"
           >
             <button
               type="button"
               disabled={switchingMode}
               onClick={() => handleToggleSim(false)}
-              className={`rounded-full px-3 py-1 transition ${
+              className={`rounded-full px-2.5 py-1 transition sm:px-3 ${
                 !snapshot?.simulation_enabled
                   ? "bg-lime text-pine shadow-sm"
                   : "text-white/75 hover:text-white"
@@ -245,7 +248,7 @@ export default function App() {
               type="button"
               disabled={switchingMode}
               onClick={() => handleToggleSim(true)}
-              className={`rounded-full px-3 py-1 transition ${
+              className={`rounded-full px-2.5 py-1 transition sm:px-3 ${
                 snapshot?.simulation_enabled
                   ? "bg-amber-300 text-pine shadow-sm"
                   : "text-white/75 hover:text-white"
@@ -260,7 +263,7 @@ export default function App() {
             onClick={handleLogout}
             title="Keluar"
             aria-label="Keluar"
-            className="rounded-full bg-white/10 p-2 text-white/80 hover:bg-white/20 hover:text-white"
+            className="shrink-0 rounded-full bg-white/10 p-1.5 text-white/80 hover:bg-white/20 hover:text-white sm:p-2"
           >
             <LogOut className="h-4 w-4" />
           </button>

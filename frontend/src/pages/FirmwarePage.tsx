@@ -629,21 +629,22 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   ] as const;
 
   return (
-    <div className="space-y-5">
-      {/* 4 Clean Sub-Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+    <div className="min-w-0 max-w-full space-y-4 sm:space-y-5">
+      {/* 4 Clean Sub-Tabs (2x2 grid on mobile, single row on desktop) */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="grid w-full grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm sm:inline-flex sm:w-auto">
           {SUB_TABS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               onClick={() => setSection(id)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition sm:px-3.5 ${
                 section === id
                   ? "bg-pine text-white shadow-sm"
                   : "text-slate-600 hover:bg-slate-100"
               }`}
             >
-              <Icon className="h-3.5 w-3.5" /> {label}
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{label}</span>
             </button>
           ))}
         </div>
@@ -651,7 +652,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
         <button
           onClick={loadAll}
           disabled={scanning || isRunning}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:w-auto"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} /> Refresh Status
         </button>
@@ -676,9 +677,9 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
       {/* ==================== TAB 1: WI-FI RASPBERRY PI & KONEKSI USB ==================== */}
       {section === "connect" && (
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           {/* Card 1: Wi-Fi & Hotspot */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -863,7 +864,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
           </div>
 
           {/* Card 2: Koneksi USB */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -1096,13 +1097,13 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
       {/* ==================== TAB 2: TUKAR PIN & INSTALL FIRMWARE ==================== */}
       {section === "flash" && (
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           {/* Card 1: Pengaturan Pin Pompa & Lampu */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Cpu className="h-4 w-4 text-teal-700" /> Pengaturan Pin Pompa &amp; Lampu
+                  <Cpu className="h-4 w-4 shrink-0 text-teal-700" /> Pengaturan Pin Pompa &amp; Lampu
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Sesuaikan posisi pin pompa dan warna lampu indikator.
@@ -1118,8 +1119,8 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               </button>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+            <div className="grid min-w-0 gap-4 md:grid-cols-2">
+              <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 sm:p-4">
                 <div className="text-xs font-bold uppercase text-slate-600">
                   Pompa Dosing
                 </div>
@@ -1132,10 +1133,10 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 ).map((item) => (
                   <div
                     key={item.key}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-3 py-2"
+                    className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2"
                   >
-                    <div>
-                      <div className="text-xs font-bold text-slate-800">{item.label}</div>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-bold text-slate-800">{item.label}</div>
                       <div className="text-[11px] text-slate-400">{item.hint}</div>
                     </div>
                     <select
@@ -1143,7 +1144,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                       onChange={(e) =>
                         handleSwapPumpPin(item.key, Number(e.target.value) as 25 | 26 | 33)
                       }
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs font-bold text-slate-800"
+                      className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-800 sm:px-3"
                     >
                       <option value={25}>GPIO 25</option>
                       <option value={26}>GPIO 26</option>
@@ -1153,7 +1154,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 ))}
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+              <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 sm:p-4">
                 <div className="text-xs font-bold uppercase text-slate-600">
                   Lampu Indikator
                 </div>
@@ -1166,12 +1167,12 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 ).map((item) => (
                   <div
                     key={item.key}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-3 py-2"
+                    className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2"
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2">
                       <span className={`h-3 w-3 shrink-0 rounded-full ${item.dot} ring-2 ring-slate-200`} />
-                      <div>
-                        <div className="text-xs font-bold text-slate-800">{item.label}</div>
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold text-slate-800">{item.label}</div>
                         <div className="text-[11px] text-slate-400">{item.hint}</div>
                       </div>
                     </div>
@@ -1180,7 +1181,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                       onChange={(e) =>
                         handleSwapLampPin(item.key, Number(e.target.value) as 13 | 19 | 23)
                       }
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs font-bold text-slate-800"
+                      className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-800 sm:px-3"
                     >
                       <option value={13}>GPIO 13</option>
                       <option value={19}>GPIO 19</option>
@@ -1191,12 +1192,12 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2.5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
               <button
                 type="button"
                 disabled={savingPins || testingLamps}
                 onClick={handleTestLamps}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-4 py-2 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-4 py-2.5 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50 sm:w-auto sm:py-2"
               >
                 {testingLamps ? "Mengetes..." : "Tes Lampu (M → K → H)"}
               </button>
@@ -1204,7 +1205,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 type="button"
                 disabled={savingPins || testingLamps}
                 onClick={handleSavePins}
-                className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300 sm:w-auto sm:py-2"
               >
                 <Send className="h-3.5 w-3.5" />
                 {savingPins ? "Menyimpan..." : "Simpan & Terapkan ke ESP32 #1"}
@@ -1213,11 +1214,11 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
           </div>
 
           {/* Card 2: Install Firmware */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Download className="h-4 w-4 text-teal-700" /> Firmware Perangkat
+                  <Download className="h-4 w-4 shrink-0 text-teal-700" /> Firmware Perangkat
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Pasang firmware terbaru ke perangkat melalui USB.
@@ -1229,12 +1230,12 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               </div>
             </div>
 
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+            <div className="flex min-w-0 flex-col gap-2.5 sm:flex-row sm:items-center">
               <select
                 value={selectedPort}
                 onChange={(e) => setSelectedPort(e.target.value)}
                 disabled={isRunning}
-                className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900"
+                className="w-full min-w-0 flex-1 truncate rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900"
               >
                 {!status || status.ports.length === 0 ? (
                   <option value="">Tidak ada port USB terdeteksi</option>
@@ -1246,39 +1247,41 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                   ))
                 )}
               </select>
-              <button
-                onClick={handleProbe}
-                disabled={!selectedPort || isRunning || !status?.tools.esptool_available}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-3.5 py-2 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
-              >
-                <Cpu className="h-3.5 w-3.5" /> Cek Chip
-              </button>
-              <select
-                value={baud}
-                onChange={(e) => setBaud(Number(e.target.value) as 115200 | 460800)}
-                disabled={isRunning}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"
-              >
-                <option value={460800}>460800 bps</option>
-                <option value={115200}>115200 bps</option>
-              </select>
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0">
+                <button
+                  onClick={handleProbe}
+                  disabled={!selectedPort || isRunning || !status?.tools.esptool_available}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-3.5 py-2 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+                >
+                  <Cpu className="h-3.5 w-3.5" /> Cek Chip
+                </button>
+                <select
+                  value={baud}
+                  onChange={(e) => setBaud(Number(e.target.value) as 115200 | 460800)}
+                  disabled={isRunning}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 sm:w-auto"
+                >
+                  <option value={460800}>460800 bps</option>
+                  <option value={115200}>115200 bps</option>
+                </select>
+              </div>
             </div>
 
-            <div className="grid gap-3 md:grid-cols-2">
+            <div className="grid min-w-0 gap-3 md:grid-cols-2">
               {(status?.targets || []).map((t) => {
                 const active = selectedTarget === t.id;
                 return (
                   <div
                     key={t.id}
                     onClick={() => setSelectedTarget(t.id)}
-                    className={`cursor-pointer rounded-xl border p-4 transition ${
+                    className={`min-w-0 cursor-pointer overflow-hidden rounded-xl border p-4 transition ${
                       active
                         ? "border-teal-600 bg-teal-50/60 ring-2 ring-teal-200"
                         : "border-slate-200 bg-white hover:border-slate-300"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="text-xs font-bold text-slate-900">{t.name}</div>
+                    <div className="flex min-w-0 items-start justify-between gap-2">
+                      <div className="min-w-0 text-xs font-bold text-slate-900">{t.name}</div>
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
                           t.binary ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
@@ -1287,11 +1290,13 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                         {t.binary ? "SIAP" : "KOSONG"}
                       </span>
                     </div>
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                      <span className="truncate">{t.binary ? t.binary.filename : "Belum ada file .bin"}</span>
+                    <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="min-w-0 flex-1 break-all">
+                        {t.binary ? t.binary.filename : "Belum ada file .bin"}
+                      </span>
                       <label
                         onClick={(e) => e.stopPropagation()}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
                       >
                         <Upload className="h-3 w-3 text-teal-700" />
                         {uploading ? "..." : "Ganti .bin"}
@@ -1309,8 +1314,8 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 sm:justify-start">
                 <span>Offset upload kustom:</span>
                 <select
                   value={uploadOffset}
@@ -1321,11 +1326,11 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                   <option value="0x10000">0x10000 (App)</option>
                 </select>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 {isRunning && (
                   <button
                     onClick={handleCancel}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700"
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-red-700 sm:w-auto sm:py-2"
                   >
                     <Square className="h-3.5 w-3.5" /> Batalkan
                   </button>
@@ -1333,7 +1338,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 <button
                   onClick={handleFlash}
                   disabled={!selectedPort || isRunning}
-                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300 sm:w-auto"
                 >
                   <Download className="h-4 w-4" />
                   {isRunning ? "Menginstall..." : "Install Firmware ke ESP32"}
@@ -1380,7 +1385,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
       {/* ==================== TAB 3: TERMINAL RASPBERRY PI ==================== */}
       {section === "terminal" && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
@@ -1463,9 +1468,9 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               e.preventDefault();
               executeTerminalCmd(termCmd);
             }}
-            className="flex items-center gap-2"
+            className="flex flex-col gap-2 sm:flex-row sm:items-center"
           >
-            <div className="flex flex-1 items-center gap-2 rounded-xl border border-slate-300 bg-slate-950 px-3 py-2 font-mono text-xs text-white">
+            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-slate-300 bg-slate-950 px-3 py-2 font-mono text-xs text-white">
               <span className="shrink-0 font-bold text-emerald-400">
                 {termInfo?.user || "pi"}@{termInfo?.host || "smartgh"}$
               </span>
@@ -1493,13 +1498,13 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                     }
                   }
                 }}
-                className="w-full bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
+                className="min-w-0 w-full bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
               />
             </div>
             <button
               type="submit"
               disabled={termRunning || !termCmd.trim()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:bg-slate-300"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:bg-slate-300 sm:w-auto"
             >
               <Send className="h-3.5 w-3.5" /> {termRunning ? "Jalan..." : "Jalankan"}
             </button>
@@ -1509,9 +1514,9 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
       {/* ==================== TAB 4: SISTEM, UPDATE GITHUB & RESET DB ==================== */}
       {section === "system" && (
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           {/* Card 1: Pembaruan Sistem */}
-          <div className="rounded-2xl border border-teal-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-teal-200 bg-white p-4 shadow-sm space-y-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
