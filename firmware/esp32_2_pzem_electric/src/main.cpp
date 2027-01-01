@@ -106,8 +106,8 @@ void initLcd() {
   g_lcd->init();
   g_lcd->backlight();
   g_lcdReady = true;
-  lcdPrintRow(0, "LISTRIK AC PZEM ");
-  lcdPrintRow(1, "ESP32 #2 READY  ");
+  lcdPrintRow(0, "SMART GREENHOUSE");
+  lcdPrintRow(1, "Monitor Listrik ");
 }
 
 void updateLcdDisplay(uint32_t nowMs) {
@@ -115,12 +115,12 @@ void updateLcdDisplay(uint32_t nowMs) {
   if (nowMs - g_lastLcdUpdateMs < 500UL) return;
   g_lastLcdUpdateMs = nowMs;
 
-  char line0[20];
-  char line1[20];
+  char line0[24];
+  char line1[24];
 
   if (!g_pzemOk) {
-    lcdPrintRow(0, "PZEM-004T ERROR!");
-    lcdPrintRow(1, "Cek UART / AC   ");
+    lcdPrintRow(0, "LISTRIK ERROR!  ");
+    lcdPrintRow(1, "Cek Sensor PZEM ");
     return;
   }
 
@@ -133,14 +133,30 @@ void updateLcdDisplay(uint32_t nowMs) {
     snprintf(line0, sizeof(line0), "V:%5.1fV I:%4.2fA", g_voltage, g_current);
     snprintf(line1, sizeof(line1), "P:%5.1fW PF:%4.2f", g_power, g_pf);
   } else {
-    snprintf(line0, sizeof(line0), "E:%5.3fkWh %2.0fHz", g_energy, g_freq);
-    const char* linkStr = "USB";
-    if (g_transportMode == TRANSPORT_WIFI) {
-      linkStr = mqttClient.connected() ? "WIFI" : "NO-W";
-    } else if (g_transportMode == TRANSPORT_AUTO) {
-      linkStr = mqttClient.connected() ? "U+WF" : "USB";
+    if (g_energy < 100.0f) {
+      snprintf(line0, sizeof(line0), "E:%6.3fkWh %2.0fHz", g_energy, g_freq);
+    } else {
+      snprintf(line0, sizeof(line0), "E:%6.2fkWh %2.0fHz", g_energy, g_freq);
     }
-    snprintf(line1, sizeof(line1), "ESP2  LINK:%-4s", linkStr);
+
+    float co2Kg = g_energy * LCA_ELECTRICITY_EF_KG_PER_KWH;
+    float costIdr = g_energy * LCA_TARIFF_IDR_PER_KWH;
+
+    char co2Num[8];
+    if (co2Kg < 10.0f) snprintf(co2Num, sizeof(co2Num), "%.2f", co2Kg);
+    else if (co2Kg < 100.0f) snprintf(co2Num, sizeof(co2Num), "%.1f", co2Kg);
+    else snprintf(co2Num, sizeof(co2Num), "%.0f", co2Kg);
+
+    char rpStr[10];
+    if (costIdr >= 100000.0f) snprintf(rpStr, sizeof(rpStr), "Rp%.0fk", costIdr / 1000.0f);
+    else if (costIdr >= 10000.0f) snprintf(rpStr, sizeof(rpStr), "Rp%.1fk", costIdr / 1000.0f);
+    else snprintf(rpStr, sizeof(rpStr), "Rp%.0f", costIdr);
+
+    if (strlen(rpStr) <= 5) {
+      snprintf(line1, sizeof(line1), "CO2:%skg %5s", co2Num, rpStr);
+    } else {
+      snprintf(line1, sizeof(line1), "CO2:%-4s %7s", co2Num, rpStr);
+    }
   }
 
   lcdPrintRow(0, line0);

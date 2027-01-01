@@ -262,7 +262,7 @@ void initLcd() {
   g_lcd->backlight();
   g_lcdReady = true;
   lcdPrintRow(0, "SMART GREENHOUSE");
-  lcdPrintRow(1, "ESP32 #1 READY  ");
+  lcdPrintRow(1, "Kualitas Air OK ");
 }
 
 void updateLcdDisplay(uint32_t nowMs) {
@@ -270,8 +270,8 @@ void updateLcdDisplay(uint32_t nowMs) {
   if (nowMs - g_lastLcdUpdateMs < 500UL) return;
   g_lastLcdUpdateMs = nowMs;
 
-  char line0[20];
-  char line1[20];
+  char line0[24];
+  char line1[24];
 
   if (g_activePump.running) {
     uint32_t elapsed = nowMs - g_activePump.startMs;
@@ -293,11 +293,16 @@ void updateLcdDisplay(uint32_t nowMs) {
     if (g_lastPhOk) snprintf(phStr, sizeof(phStr), "%.2f", g_lastPh);
     else snprintf(phStr, sizeof(phStr), "ERR");
 
-    char flowStr[8];
-    if (g_lastFlowLMin < MIN_FLOW_L_MIN) snprintf(flowStr, sizeof(flowStr), "0.0");
-    else snprintf(flowStr, sizeof(flowStr), "%.1f", g_lastFlowLMin);
+    char flowStr[10];
+    if (g_lastFlowLMin < MIN_FLOW_L_MIN) {
+      snprintf(flowStr, sizeof(flowStr), "0.0L/m");
+    } else if (g_lastFlowLMin >= 10.0f) {
+      snprintf(flowStr, sizeof(flowStr), "%.1fL", g_lastFlowLMin);
+    } else {
+      snprintf(flowStr, sizeof(flowStr), "%.1fL/m", g_lastFlowLMin);
+    }
 
-    snprintf(line0, sizeof(line0), "pH:%-4s F:%sL", phStr, flowStr);
+    snprintf(line0, sizeof(line0), "pH:%-4s F:%s", phStr, flowStr);
 
     char t1Str[6];
     char t2Str[6];
@@ -309,19 +314,23 @@ void updateLcdDisplay(uint32_t nowMs) {
     snprintf(line1, sizeof(line1), "T1:%-4s T2:%-4s", t1Str, t2Str);
   } else {
     if (g_lastAmOk) {
-      snprintf(line0, sizeof(line0), "Air:%4.1fC %2.0f%%RH", g_lastAirTemp, g_lastAirHum);
+      snprintf(line0, sizeof(line0), "T:%4.1fC  RH:%2.0f%%", g_lastAirTemp, g_lastAirHum);
     } else {
-      snprintf(line0, sizeof(line0), "AM2301: ERR     ");
+      snprintf(line0, sizeof(line0), "Suhu Udara: ERR ");
     }
 
-    const char* linkStr = "USB";
+    const char* linkTag = "[USB]";
     if (g_transportMode == TRANSPORT_WIFI) {
-      linkStr = mqttClient.connected() ? "WIFI" : "NO-W";
+      linkTag = mqttClient.connected() ? "[WIFI]" : "[OFF]";
     } else if (g_transportMode == TRANSPORT_AUTO) {
-      linkStr = mqttClient.connected() ? "U+WF" : "USB";
+      linkTag = mqttClient.connected() ? "[AUTO]" : "[USB]";
     }
-    const char* flowWarn = (g_lastFlowLMin < MIN_FLOW_L_MIN) ? "NOFLOW" : "IDLE  ";
-    snprintf(line1, sizeof(line1), "LN:%-4s %s", linkStr, flowWarn);
+
+    if (g_lastFlowLMin < MIN_FLOW_L_MIN) {
+      snprintf(line1, sizeof(line1), "!ALIRAN MATI!   ");
+    } else {
+      snprintf(line1, sizeof(line1), "Alir: OK  %6s", linkTag);
+    }
   }
 
   lcdPrintRow(0, line0);

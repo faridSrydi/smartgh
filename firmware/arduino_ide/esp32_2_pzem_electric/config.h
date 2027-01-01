@@ -3,7 +3,7 @@
 
 // ================= NODE IDENTITY =================
 #define NODE_ID "esp32_2"
-#define FIRMWARE_VERSION "1.2.2-ino"
+#define FIRMWARE_VERSION "1.2.3-ino"
 
 // ================= MODE KONEKSI =================
 // TRANSPORT_USB  : Kabel data USB ke Raspberry Pi 5 (pertimbangkan USB isolator utk sisi AC)
@@ -41,6 +41,10 @@ static const uint16_t MQTT_PORT = 1883;
 // GPIO18 -> [1 kOhm] -> Base NPN | Collector -> Buzzer (-) | Buzzer (+) -> 5V/3.3V | Emitter -> GND
 #define PIN_BUZZER         18
 #define BUZZER_ENABLED   true
+
+// Faktor estimasi live LCA di layar LCD (selaras default backend lca_factors)
+#define LCA_ELECTRICITY_EF_KG_PER_KWH 0.85f
+#define LCA_TARIFF_IDR_PER_KWH        1444.7f
 
 #define TELEMETRY_INTERVAL_MS 3000UL
 #define STATUS_INTERVAL_MS    5000UL
