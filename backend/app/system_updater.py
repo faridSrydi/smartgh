@@ -477,9 +477,6 @@ class SystemUpdateManager:
                             "address=/use-application-dns.net/\n"
                             "address=/mask.icloud.com/\n"
                             "address=/mask-h2.icloud.com/\n"
-                            "no-resolv\n"
-                            "domain-needed\n"
-                            "bogus-priv\n"
                             "local-ttl=5\n"
                         )
                         subprocess.run(

@@ -34,13 +34,58 @@ address=/smartgh/${AP_IP}
 address=/use-application-dns.net/
 address=/mask.icloud.com/
 address=/mask-h2.icloud.com/
-
-# Jawab lokal seketika tanpa menunggu DNS upstream internet (mode offline)
-no-resolv
-domain-needed
-bogus-priv
 local-ttl=5
 EOF
+}
+
+stop_fallback_ap_dnsmasq() {
+  if [[ -f /run/smartgh-hotspot-dnsmasq.pid ]]; then
+    local pid
+    pid="$(cat /run/smartgh-hotspot-dnsmasq.pid 2>/dev/null || true)"
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+    fi
+    rm -f /run/smartgh-hotspot-dnsmasq.pid
+  fi
+}
+
+ensure_hotspot_dhcp_alive() {
+  # Pastikan wlan0 benar-benar memiliki IP 10.42.0.1/24
+  if ! ip -4 addr show dev "$IFACE" 2>/dev/null | grep -q "${AP_IP}/"; then
+    echo "[wifi-fallback] IP ${AP_IP} belum terpasang di ${IFACE} — memasang manual..."
+    ip addr replace "${AP_IP}/24" dev "$IFACE" 2>/dev/null || true
+  fi
+
+  # Cek apakah server DHCP (UDP port 67) sudah aktif melayani klien Hotspot
+  if ss -uln 2>/dev/null | grep -qE '[:.]67\s'; then
+    return 0
+  fi
+
+  echo "[wifi-fallback] PERINGATAN: DHCP internal NetworkManager (port 67) tidak aktif! Menyalakan dnsmasq cadangan di ${IFACE}..."
+  systemctl stop dnsmasq 2>/dev/null || true
+  stop_fallback_ap_dnsmasq
+  sleep 1
+  if command -v dnsmasq >/dev/null 2>&1; then
+    dnsmasq \
+      --interface="$IFACE" \
+      --bind-interfaces \
+      --listen-address="$AP_IP" \
+      --except-interface=lo \
+      --dhcp-range=10.42.0.10,10.42.0.200,255.255.255.0,12h \
+      --dhcp-option=option:router,"$AP_IP" \
+      --dhcp-option=option:dns-server,"$AP_IP" \
+      --address="/${DOMAIN}/${AP_IP}" \
+      --address="/www.${DOMAIN}/${AP_IP}" \
+      --address="/smartgh.local/${AP_IP}" \
+      --address="/smartgh/${AP_IP}" \
+      --address="/use-application-dns.net/" \
+      --address="/mask.icloud.com/" \
+      --address="/mask-h2.icloud.com/" \
+      --local-ttl=5 \
+      --no-resolv \
+      --pid-file=/run/smartgh-hotspot-dnsmasq.pid \
+      --dhcp-leasefile=/tmp/smartgh-hotspot.leases || true
+  fi
 }
 
 ensure_ap_profile() {
@@ -86,19 +131,23 @@ start_hotspot() {
   echo "[wifi-fallback] Mengaktifkan Hotspot Offline '${AP_SSID}' (${AP_IP})..."
   ensure_ap_dns_config
   ensure_ap_profile
-  # Hentikan dnsmasq sistem sementara agar dnsmasq internal NetworkManager bisa bind port 53 di 10.42.0.1
+  # Hentikan dnsmasq sistem & cadangan agar port 53/67 benar-benar bebas sebelum AP menyala
   systemctl stop dnsmasq 2>/dev/null || true
+  stop_fallback_ap_dnsmasq
   sleep 1
   nmcli connection down "$AP_CON_NAME" >/dev/null 2>&1 || true
   nmcli connection up "$AP_CON_NAME" >/dev/null 2>&1 || true
+  sleep 2
+  # Pastikan IP 10.42.0.1 dan server DHCP (port 67) benar-benar hidup agar laptop/HP selalu dapat IP!
+  ensure_hotspot_dhcp_alive
   # Pastikan backend & Caddy aktif melayani 10.42.0.1 (port 80/443/8000)
   systemctl start smart-greenhouse-backend.service 2>/dev/null || true
   systemctl start caddy.service 2>/dev/null || true
-  sleep 2
   notify_hotspot_buzzer
 }
 
 sync_client_dnsmasq() {
+  stop_fallback_ap_dnsmasq
   local current_ip
   current_ip="$(hostname -I | awk '{print $1}')"
   if [[ -n "$current_ip" && "$current_ip" != "$AP_IP" && -f /etc/dnsmasq.d/smartgh.conf ]]; then
@@ -131,7 +180,8 @@ while true; do
 
   if [[ "$WLAN_STATE" == "connected" ]]; then
     if [[ "$WLAN_CON" == "$AP_CON_NAME" ]]; then
-      # Sedang dalam mode Hotspot; biarkan tetap aktif agar operator bisa mengakses dashboard & memilih Wi-Fi
+      # Sedang dalam mode Hotspot; pastikan DHCP & IP 10.42.0.1 selalu sehat
+      ensure_hotspot_dhcp_alive
       NET_FAIL_COUNT=0
       sleep 20
       continue

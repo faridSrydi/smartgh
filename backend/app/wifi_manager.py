@@ -234,7 +234,18 @@ def connect_wifi_sync(ssid: str, password: str = "") -> Dict[str, Any]:
         if add_res.returncode != 0:
             raise RuntimeError(f"Gagal menyimpan profil Wi-Fi: {(add_res.stderr or add_res.stdout).strip()}")
 
-    # Bring down Hotspot AP if currently active, then connect to target Wi-Fi
+    # Bring down Hotspot AP & any fallback dnsmasq if currently active, then connect to target Wi-Fi
+    subprocess.run(
+        [
+            "sudo",
+            "-n",
+            "bash",
+            "-c",
+            "if [ -f /run/smartgh-hotspot-dnsmasq.pid ]; then kill $(cat /run/smartgh-hotspot-dnsmasq.pid) 2>/dev/null || true; rm -f /run/smartgh-hotspot-dnsmasq.pid; fi",
+        ],
+        capture_output=True,
+        timeout=5.0,
+    )
     _run_nmcli(["connection", "down", AP_CON_NAME], use_sudo=True, timeout=8.0)
     up_res = _run_nmcli(["connection", "up", con_name], use_sudo=True, timeout=25.0)
     if up_res.returncode != 0:
@@ -277,7 +288,7 @@ def toggle_hotspot_sync(enable: bool) -> Dict[str, Any]:
         raise RuntimeError("Mode Hotspot hanya tersedia di Raspberry Pi 5 (Linux NetworkManager).")
 
     if enable:
-        # Ensure hotspot DNS mapping (including DoH opt-out & instant local offline reply) & profile exist
+        # Ensure hotspot DNS mapping (including DoH opt-out) & profile exist, and free port 53/67
         hotspot_dns_conf = (
             f"address=/smartgh.web.id/{AP_IP}\\n"
             f"address=/www.smartgh.web.id/{AP_IP}\\n"
@@ -286,9 +297,6 @@ def toggle_hotspot_sync(enable: bool) -> Dict[str, Any]:
             "address=/use-application-dns.net/\\n"
             "address=/mask.icloud.com/\\n"
             "address=/mask-h2.icloud.com/\\n"
-            "no-resolv\\n"
-            "domain-needed\\n"
-            "bogus-priv\\n"
             "local-ttl=5\\n"
         )
         subprocess.run(
@@ -300,6 +308,7 @@ def toggle_hotspot_sync(enable: bool) -> Dict[str, Any]:
                 "mkdir -p /etc/NetworkManager/dnsmasq-shared.d && "
                 f"printf '{hotspot_dns_conf}' "
                 "> /etc/NetworkManager/dnsmasq-shared.d/smartgh-hotspot.conf && "
+                "if [ -f /run/smartgh-hotspot-dnsmasq.pid ]; then kill $(cat /run/smartgh-hotspot-dnsmasq.pid) 2>/dev/null || true; rm -f /run/smartgh-hotspot-dnsmasq.pid; fi; "
                 "systemctl stop dnsmasq 2>/dev/null || true; sleep 1",
             ],
             capture_output=True,
@@ -331,7 +340,42 @@ def toggle_hotspot_sync(enable: bool) -> Dict[str, Any]:
         res = _run_nmcli(["connection", "up", AP_CON_NAME], use_sudo=True, timeout=15.0)
         if res.returncode != 0:
             raise RuntimeError(f"Gagal menyalakan Hotspot: {(res.stderr or res.stdout).strip()}")
+
+        # Verify wlan0 has 10.42.0.1 and DHCP (UDP 67) is alive; start fallback dnsmasq if NM didn't
+        subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "bash",
+                "-c",
+                f"sleep 1; "
+                f"ip -4 addr show dev {WIFI_IFACE} | grep -q '{AP_IP}/' || ip addr replace {AP_IP}/24 dev {WIFI_IFACE}; "
+                f"if ! ss -uln | grep -qE '[:.]67\\s'; then "
+                f"systemctl stop dnsmasq 2>/dev/null || true; sleep 1; "
+                f"dnsmasq --interface={WIFI_IFACE} --bind-interfaces --listen-address={AP_IP} --except-interface=lo "
+                f"--dhcp-range=10.42.0.10,10.42.0.200,255.255.255.0,12h "
+                f"--dhcp-option=option:router,{AP_IP} --dhcp-option=option:dns-server,{AP_IP} "
+                f"--address=/smartgh.web.id/{AP_IP} --address=/www.smartgh.web.id/{AP_IP} "
+                f"--address=/smartgh.local/{AP_IP} --address=/smartgh/{AP_IP} "
+                f"--address=/use-application-dns.net/ --address=/mask.icloud.com/ --address=/mask-h2.icloud.com/ "
+                f"--local-ttl=5 --no-resolv --pid-file=/run/smartgh-hotspot-dnsmasq.pid --dhcp-leasefile=/tmp/smartgh-hotspot.leases || true; "
+                f"fi",
+            ],
+            capture_output=True,
+            timeout=12.0,
+        )
     else:
+        subprocess.run(
+            [
+                "sudo",
+                "-n",
+                "bash",
+                "-c",
+                "if [ -f /run/smartgh-hotspot-dnsmasq.pid ]; then kill $(cat /run/smartgh-hotspot-dnsmasq.pid) 2>/dev/null || true; rm -f /run/smartgh-hotspot-dnsmasq.pid; fi",
+            ],
+            capture_output=True,
+            timeout=5.0,
+        )
         _run_nmcli(["connection", "down", AP_CON_NAME], use_sudo=True, timeout=10.0)
         _run_nmcli(["device", "connect", WIFI_IFACE], use_sudo=True, timeout=15.0)
 
