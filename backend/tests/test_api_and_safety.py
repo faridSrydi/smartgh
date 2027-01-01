@@ -39,12 +39,21 @@ def test_auth_login_logout_and_api_protection(tmp_path: Path):
         bad = client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
         assert bad.status_code == 401
 
-        # Valid login unlocks API
+        # Valid login unlocks API and /api/auth/me slides/returns a fresh token
         ok = client.post("/api/auth/login", json={"username": "admin", "password": "smartgh423"})
         assert ok.status_code == 200
         assert ok.json()["authenticated"] is True
-        assert client.get("/api/auth/me").json()["authenticated"] is True
+        valid_token = ok.json()["token"]
+        me = client.get("/api/auth/me")
+        assert me.json()["authenticated"] is True
+        assert me.json()["token"]
         assert client.get("/api/snapshot").status_code == 200
+
+        # A stale/invalid cookie MUST NOT shadow a valid Authorization Bearer token
+        client.cookies.set("smartgh_session", "stale.invalidsig")
+        r_bearer = client.get("/api/auth/me", headers={"Authorization": f"Bearer {valid_token}"})
+        assert r_bearer.status_code == 200
+        assert r_bearer.json()["authenticated"] is True
 
         # Logout revokes session cookie
         assert client.post("/api/auth/logout").status_code == 200

@@ -82,7 +82,17 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   // Authentication
-  authMe: () => request<{ authenticated: boolean; username: string | null }>("/api/auth/me"),
+  authMe: async () => {
+    const res = await request<{ authenticated: boolean; username: string | null; token?: string | null }>(
+      "/api/auth/me"
+    );
+    if (res.authenticated && res.token) {
+      setStoredToken(res.token);
+    } else if (!res.authenticated) {
+      setStoredToken(null);
+    }
+    return res;
+  },
   login: async (username: string, password: string) => {
     const res = await request<{ authenticated: boolean; username: string; token: string }>(
       "/api/auth/login",

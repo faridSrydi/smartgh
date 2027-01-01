@@ -42,8 +42,9 @@ const NAV_ITEMS = [
 const MOBILE_PRIMARY_IDS = ["overview", "water", "dosing", "firmware"];
 
 export default function App() {
-  const [authChecked, setAuthChecked] = useState(false);
-  const [authenticated, setAuthenticated] = useState(false);
+  const hasSavedToken = Boolean(getStoredToken());
+  const [authChecked, setAuthChecked] = useState(hasSavedToken);
+  const [authenticated, setAuthenticated] = useState(hasSavedToken);
   const [showLogin, setShowLogin] = useState(false);
   const [tab, setTab] = useState("overview");
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
@@ -53,27 +54,41 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    api
-      .authMe()
-      .then((res) => {
-        if (!active) return;
-        setAuthenticated(Boolean(res.authenticated));
-        setAuthChecked(true);
-      })
-      .catch(() => {
-        if (!active) return;
-        setAuthenticated(false);
-        setAuthChecked(true);
-      });
+    const verifySession = () => {
+      api
+        .authMe()
+        .then((res) => {
+          if (!active) return;
+          setAuthenticated(Boolean(res.authenticated));
+          setAuthChecked(true);
+        })
+        .catch(() => {
+          if (!active) return;
+          // Do not kick logged-in users out on transient network/502 errors during Pi reboot or Wi-Fi switch
+          if (getStoredToken()) {
+            setAuthenticated(true);
+          } else {
+            setAuthenticated(false);
+          }
+          setAuthChecked(true);
+        });
+    };
 
+    verifySession();
+
+    const onFocusOrOnline = () => {
+      if (getStoredToken()) verifySession();
+    };
     const onUnauthorized = () => {
       setAuthenticated(false);
       setSnapshot(null);
     };
     window.addEventListener("smartgh:unauthorized", onUnauthorized);
+    window.addEventListener("online", onFocusOrOnline);
     return () => {
       active = false;
       window.removeEventListener("smartgh:unauthorized", onUnauthorized);
+      window.removeEventListener("online", onFocusOrOnline);
     };
   }, []);
 

@@ -22,11 +22,10 @@ from .auth import (
     COOKIE_NAME,
     SESSION_TTL_S,
     create_session_token,
-    extract_token_from_request,
-    extract_token_from_websocket,
     get_or_create_secret,
     verify_credentials,
-    verify_session_token,
+    verify_request_user,
+    verify_websocket_user,
 )
 from .auto_dosing import AutoDosingController, evaluate_dosing_recommendation
 from .config import ALLOWED_PUMPS, DB_PATH, FRONTEND_DIST_DIR, MQTT_PORT, PUMP_GPIO, PUMP_LABELS
@@ -152,6 +151,21 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
         "/api/system/hotspot-notify",
     }
 
+    def _is_https_request(request: Request) -> bool:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+        return proto == "https"
+
+    def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+        response.set_cookie(
+            key=COOKIE_NAME,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+            max_age=SESSION_TTL_S,
+            path="/",
+        )
+
     @app.middleware("http")
     async def auth_guard(request: Request, call_next):
         path = request.url.path
@@ -161,8 +175,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             and path not in PUBLIC_API_PATHS
             and request.method != "OPTIONS"
         ):
-            token = extract_token_from_request(request)
-            user = verify_session_token(token, auth_secret)
+            user = verify_request_user(request, auth_secret)
             if not user:
                 return JSONResponse(
                     status_code=401,
@@ -172,34 +185,35 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
 
     # ---------- Authentication ----------
     @app.post("/api/auth/login")
-    def auth_login(req: LoginRequest, response: Response):
+    def auth_login(req: LoginRequest, request: Request, response: Response):
         if not verify_credentials(req.username, req.password):
             raise HTTPException(status_code=401, detail="Username atau password salah.")
-        token = create_session_token(req.username.strip(), auth_secret)
-        response.set_cookie(
-            key=COOKIE_NAME,
-            value=token,
-            httponly=True,
-            samesite="lax",
-            max_age=SESSION_TTL_S,
-            path="/",
-        )
-        return {"authenticated": True, "username": req.username.strip(), "token": token}
+        username = req.username.strip()
+        token = create_session_token(username, auth_secret)
+        _set_session_cookie(response, request, token)
+        return {"authenticated": True, "username": username, "token": token}
 
     @app.post("/api/auth/logout")
-    def auth_logout(response: Response):
-        response.delete_cookie(key=COOKIE_NAME, path="/")
+    def auth_logout(request: Request, response: Response):
+        response.delete_cookie(
+            key=COOKIE_NAME,
+            path="/",
+            samesite="lax",
+            secure=_is_https_request(request),
+        )
         return {"authenticated": False}
 
     @app.get("/api/auth/me")
-    def auth_me(request: Request):
+    def auth_me(request: Request, response: Response):
         if not require_auth:
             return {"authenticated": True, "username": "admin"}
-        token = extract_token_from_request(request)
-        user = verify_session_token(token, auth_secret)
+        user = verify_request_user(request, auth_secret)
         if not user:
             return {"authenticated": False, "username": None}
-        return {"authenticated": True, "username": user}
+        # Sliding session refresh: extend cookie & Bearer token lifetime on active visits
+        fresh_token = create_session_token(user, auth_secret)
+        _set_session_cookie(response, request, fresh_token)
+        return {"authenticated": True, "username": user, "token": fresh_token}
 
     # Expose internal handles for tests
     app.state.db = db
@@ -1184,8 +1198,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket):
         if require_auth:
-            token = extract_token_from_websocket(ws)
-            if not verify_session_token(token, auth_secret):
+            if not verify_websocket_user(ws, auth_secret):
                 await ws.close(code=1008)
                 return
         await ws.accept()

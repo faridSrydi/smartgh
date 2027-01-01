@@ -16,7 +16,7 @@ from fastapi import Request, WebSocket
 from .database import Database
 
 COOKIE_NAME = "smartgh_session"
-SESSION_TTL_S = 30 * 24 * 3600  # 30 days
+SESSION_TTL_S = 365 * 24 * 3600  # 1 year (sliding refresh keeps active devices logged in)
 
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "smartgh423")
@@ -87,6 +87,24 @@ def extract_token_from_request(request: Request) -> Optional[str]:
     return None
 
 
+def verify_request_user(request: Request, secret: str) -> Optional[str]:
+    """Authenticate using either session cookie or Bearer header (prevents stale cookie shadowing)."""
+    candidates = []
+    cookie_tok = request.cookies.get(COOKIE_NAME)
+    if cookie_tok:
+        candidates.append(cookie_tok)
+    auth_hdr = request.headers.get("authorization") or ""
+    if auth_hdr.lower().startswith("bearer "):
+        bearer_tok = auth_hdr[7:].strip()
+        if bearer_tok and bearer_tok not in candidates:
+            candidates.append(bearer_tok)
+    for tok in candidates:
+        user = verify_session_token(tok, secret)
+        if user:
+            return user
+    return None
+
+
 def extract_token_from_websocket(ws: WebSocket) -> Optional[str]:
     cookie_tok = ws.cookies.get(COOKIE_NAME)
     if cookie_tok:
@@ -94,4 +112,20 @@ def extract_token_from_websocket(ws: WebSocket) -> Optional[str]:
     qp = ws.query_params.get("token")
     if qp:
         return qp
+    return None
+
+
+def verify_websocket_user(ws: WebSocket, secret: str) -> Optional[str]:
+    """Authenticate WebSocket using either session cookie or ?token= query param."""
+    candidates = []
+    cookie_tok = ws.cookies.get(COOKIE_NAME)
+    if cookie_tok:
+        candidates.append(cookie_tok)
+    qp = ws.query_params.get("token")
+    if qp and qp not in candidates:
+        candidates.append(qp)
+    for tok in candidates:
+        user = verify_session_token(tok, secret)
+        if user:
+            return user
     return None
