@@ -284,6 +284,24 @@ class SystemUpdateManager:
             self.job["status"] = "success"
             self.job["finished_at"] = _utc_now()
             if is_linux:
+                # Pasang aturan udev anti-reset ESP32 bila tersedia (cegah ModemManager & HUPCL)
+                udev_src = BASE_DIR / "deploy" / "raspberry-pi" / "99-esp32-no-reset.rules"
+                if udev_src.is_file():
+                    try:
+                        subprocess.run(
+                            ["sudo", "-n", "cp", str(udev_src), "/etc/udev/rules.d/99-esp32-no-reset.rules"],
+                            capture_output=True,
+                            timeout=5.0,
+                        )
+                        subprocess.run(
+                            ["sudo", "-n", "udevadm", "control", "--reload-rules"],
+                            capture_output=True,
+                            timeout=5.0,
+                        )
+                        self._log("Aturan udev anti-reset USB ESP32 diterapkan.")
+                    except Exception:
+                        pass
+
                 self.job["step"] = "Update selesai! Merestart service Raspberry Pi..."
                 self._log(
                     f"=== UPDATE BERHASIL KE COMMIT {new_short} — MERESTART SERVICE DALAM 2 DETIK ==="

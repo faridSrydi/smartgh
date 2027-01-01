@@ -53,6 +53,13 @@ python3 -m venv "$REPO_DIR/.venv"
 # Izinkan user mengakses port USB Serial ESP32 (/dev/ttyUSB*, /dev/ttyACM*)
 sudo usermod -a -G dialout "$RUN_USER"
 
+# Pasang aturan udev anti-reset ESP32 (cegah ModemManager & HUPCL mereset ESP32 saat boot)
+if [[ -f "$REPO_DIR/deploy/raspberry-pi/99-esp32-no-reset.rules" ]]; then
+  sudo cp "$REPO_DIR/deploy/raspberry-pi/99-esp32-no-reset.rules" /etc/udev/rules.d/99-esp32-no-reset.rules
+  sudo udevadm control --reload-rules || true
+  sudo udevadm trigger --subsystem-match=tty || true
+fi
+
 echo "=== [4/8] Build React PWA Frontend ==="
 cd "$REPO_DIR/frontend"
 npm install

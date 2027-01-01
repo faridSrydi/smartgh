@@ -1,0 +1,5 @@
+# Prevent ModemManager from probing ESP32 USB-UART chips (CH340/CP2102/FTDI)
+# and disable HUPCL hangup pulses that cause ESP32 auto-reset loops on Raspberry Pi 5.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ENV{ID_MM_DEVICE_IGNORE}="1", RUN+="/bin/stty -F /dev/%k -hupcl"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ENV{ID_MM_DEVICE_IGNORE}="1", RUN+="/bin/stty -F /dev/%k -hupcl"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ENV{ID_MM_DEVICE_IGNORE}="1", RUN+="/bin/stty -F /dev/%k -hupcl"

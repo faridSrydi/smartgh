@@ -9,11 +9,17 @@ from __future__ import annotations
 import json
 import logging
 import socket
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional
 
 import serial
+
+try:
+    import termios  # type: ignore
+except ImportError:
+    termios = None  # Windows
 
 from .firmware_flasher import list_serial_ports
 from .mqtt_service import MqttService
@@ -47,20 +53,55 @@ def get_local_lan_ips() -> List[str]:
 
 
 def _open_serial_no_reset(port: str, baud: int = 115200, timeout: float = 0.4) -> serial.Serial:
-    """Open ESP32 USB-UART port with DTR=False, RTS=False to prevent EN/GPIO0 reset or bootloader trap."""
+    """Open ESP32 USB-UART port without EVER hitting (DTR=0, RTS=1) which pulls EN LOW (hard reset).
+
+    On ESP32 DevKit V1 dual-transistor auto-reset circuit:
+      EN = 0 (RESET!) ONLY when DTR=0 and RTS=1.
+    On Linux, pyserial.Serial.open() asserts DTR=1,RTS=1 in os.open(), then updates DTR BEFORE RTS.
+    If we pass dtr=False,rts=False on Linux, pyserial briefly enters (DTR=0,RTS=1) -> HARD RESET!
+    Fix on Linux: open with (dtr=True, rts=False) -> transitions (1,1)->(1,0) [EN stays HIGH],
+    disable HUPCL so close() never toggles DTR/RTS, then set dtr=False -> (0,0) [EN stays HIGH].
+    On Windows, SetCommState applies DTR=0 & RTS=0 simultaneously in a single DCB call.
+    """
     ser = serial.Serial()
     ser.port = port
     ser.baudrate = baud
     ser.timeout = timeout
     ser.write_timeout = 1.0
-    ser.dtr = False
-    ser.rts = False
+
+    is_posix_linux = sys.platform.startswith("linux")
+    if is_posix_linux:
+        ser.dtr = True
+        ser.rts = False
+    else:
+        ser.dtr = False
+        ser.rts = False
+
     ser.open()
-    for fn in (lambda: ser.setDTR(False), lambda: ser.setRTS(False)):
+
+    if is_posix_linux:
+        if termios is not None:
+            try:
+                fd = ser.fileno()
+                attrs = termios.tcgetattr(fd)
+                attrs[2] &= ~termios.HUPCL
+                termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            except Exception:
+                pass
+        # Now RTS is already 0, so dropping DTR transitions (1,0) -> (0,0) with EN continuously HIGH
         try:
-            fn()
+            ser.rts = False
+            ser.dtr = False
         except Exception:
             pass
+    else:
+        # On Windows, clear RTS first then DTR just in case
+        for fn in (lambda: ser.setRTS(False), lambda: ser.setDTR(False)):
+            try:
+                fn()
+            except Exception:
+                pass
+
     try:
         ser.reset_input_buffer()
     except Exception:

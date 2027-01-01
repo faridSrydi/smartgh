@@ -643,3 +643,57 @@ def test_hardware_dosing_ack_verification_usb_fallback_and_stuck_pump_expiry(tmp
         assert upd_body["job"]["status"] == "idle"
         assert "git_available" in upd_body["version"]
 
+        # 7. Verify Linux serial open never transitions through (DTR=0, RTS=1) which resets ESP32 EN
+        from app import serial_manager as sm
+
+        events: list[tuple[str, object]] = []
+
+        class _MockSerial:
+            def __init__(self):
+                self._dtr = True
+                self._rts = True
+
+            @property
+            def dtr(self):
+                return self._dtr
+
+            @dtr.setter
+            def dtr(self, val):
+                self._dtr = val
+                events.append(("dtr", val))
+
+            @property
+            def rts(self):
+                return self._rts
+
+            @rts.setter
+            def rts(self, val):
+                self._rts = val
+                events.append(("rts", val))
+
+            def open(self):
+                # Emulate Linux pyserial.open(): updates DTR before RTS!
+                events.append(("open_dtr", self._dtr))
+                events.append(("open_rts", self._rts))
+                assert not (self._dtr is False and self._rts is True)
+
+            def reset_input_buffer(self):
+                pass
+
+            def fileno(self):
+                return -1
+
+        orig_platform = sm.sys.platform
+        orig_serial = sm.serial.Serial
+        try:
+            sm.sys.platform = "linux"
+            sm.serial.Serial = _MockSerial
+            sm._open_serial_no_reset("/dev/ttyUSB0", 115200)
+            # During open(), DTR must stay True while RTS is lowered to False, then DTR lowered last
+            open_idx = events.index(("open_dtr", True))
+            assert events[open_idx + 1] == ("open_rts", False)
+            assert events[-1] == ("dtr", False)
+        finally:
+            sm.sys.platform = orig_platform
+            sm.serial.Serial = orig_serial
+
