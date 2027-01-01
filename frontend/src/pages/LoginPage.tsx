@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Eye, EyeOff, Lock, Sprout, User } from "lucide-react";
-import { api } from "../api";
+import { Eye, EyeOff, Lock, Sprout, User, Wifi } from "lucide-react";
+import { api, HOTSPOT_DIRECT_URL, isDirectLocalHost, NetworkOfflineError } from "../api";
 
 interface Props {
   onSuccess: (username: string) => void;
@@ -12,8 +12,10 @@ export function LoginPage({ onSuccess, onBack }: Props) {
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isNetworkErr, setIsNetworkErr] = useState(false);
   const [busy, setBusy] = useState(false);
   const [ready3d, setReady3d] = useState(false);
+  const directLocal = isDirectLocalHost();
 
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
@@ -26,12 +28,21 @@ export function LoginPage({ onSuccess, onBack }: Props) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setIsNetworkErr(false);
     setBusy(true);
     try {
       const res = await api.login(username.trim(), password);
       onSuccess(res.username);
     } catch (err) {
-      setError((err as Error).message || "Username atau password salah.");
+      const netErr =
+        err instanceof NetworkOfflineError ||
+        /failed to fetch|load failed|network/i.test((err as Error)?.message || "");
+      setIsNetworkErr(netErr);
+      setError(
+        netErr
+          ? "Gagal menghubungi server di alamat ini (cache DNS/HTTPS browser saat offline)."
+          : (err as Error).message || "Username atau password salah."
+      );
     } finally {
       setBusy(false);
     }
@@ -80,8 +91,22 @@ export function LoginPage({ onSuccess, onBack }: Props) {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
-              {error}
+            <div className="space-y-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700">
+              <p>{error}</p>
+              {isNetworkErr && !directLocal && (
+                <div className="space-y-2 rounded-lg border border-amber-200 bg-white p-2.5 text-slate-700">
+                  <p className="text-[11px] leading-relaxed">
+                    Sedang tersambung ke <strong>Hotspot SmartGreenhouse</strong> tanpa internet? Buka
+                    alamat lokal langsung agar bebas dari cache DNS/HTTPS browser:
+                  </p>
+                  <a
+                    href={HOTSPOT_DIRECT_URL}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                  >
+                    <Wifi className="h-3.5 w-3.5" /> Buka Mode Lokal Hotspot (10.42.0.1:8000)
+                  </a>
+                </div>
+              )}
             </div>
           )}
 
@@ -141,6 +166,16 @@ export function LoginPage({ onSuccess, onBack }: Props) {
           <button type="button" onClick={onBack} className="w-full text-xs font-semibold text-slate-500 hover:text-pine">
             Kembali ke beranda
           </button>
+          {!directLocal && (
+            <div className="pt-2 text-center">
+              <a
+                href={HOTSPOT_DIRECT_URL}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline"
+              >
+                <Wifi className="h-3 w-3" /> Pakai Hotspot offline? Buka langsung 10.42.0.1:8000
+              </a>
+            </div>
+          )}
         </form>
         </div>
       </main>

@@ -103,18 +103,22 @@ EOF
   chown caddy:caddy /etc/caddy/cloudflare.env
 
   cat > /etc/caddy/Caddyfile <<EOF
-${DOMAIN} {
+${DOMAIN}, www.${DOMAIN} {
     tls {
         dns cloudflare {env.CF_API_TOKEN}
         resolvers 1.1.1.1
     }
     reverse_proxy 127.0.0.1:8000
 }
+
+http://10.42.0.1, http://smartgh.local, http://smartgh {
+    reverse_proxy 127.0.0.1:8000
+}
 EOF
 else
   rm -f /etc/caddy/cloudflare.env
   cat > /etc/caddy/Caddyfile <<EOF
-http://${DOMAIN} {
+http://${DOMAIN}, http://www.${DOMAIN}, http://10.42.0.1, http://smartgh.local, http://smartgh {
     reverse_proxy 127.0.0.1:8000
 }
 EOF

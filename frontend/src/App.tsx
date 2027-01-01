@@ -13,7 +13,7 @@ import {
   Waves,
   Zap,
 } from "lucide-react";
-import { api, getStoredToken } from "./api";
+import { api, getStoredToken, HOTSPOT_DIRECT_URL, isDirectLocalHost } from "./api";
 import { AlarmLogPage } from "./pages/AlarmLogPage";
 import { DosingPage } from "./pages/DosingPage";
 import { ElectricalPage } from "./pages/ElectricalPage";
@@ -50,7 +50,9 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
   const [more, setMore] = useState(false);
   const [wsOnline, setWsOnline] = useState(false);
+  const [offlineCount, setOfflineCount] = useState(0);
   const [switchingMode, setSwitchingMode] = useState(false);
+  const directLocal = isDirectLocalHost();
 
   useEffect(() => {
     let active = true;
@@ -96,8 +98,10 @@ export default function App() {
     try {
       const data = await api.getSnapshot();
       setSnapshot(data);
+      setOfflineCount(0);
     } catch (err) {
       console.error("Failed loading snapshot:", err);
+      setOfflineCount((c) => c + 1);
     }
   }, []);
 
@@ -330,10 +334,33 @@ export default function App() {
           </div>
         )}
 
+        {!wsOnline && offlineCount >= 2 && !directLocal && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+            <span>
+              Koneksi ke alamat ini terputus. Jika tersambung ke <strong>Hotspot SmartGreenhouse</strong>{" "}
+              (mode offline), buka dashboard lokal langsung:
+            </span>
+            <a
+              href={HOTSPOT_DIRECT_URL}
+              className="rounded-lg bg-teal-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-teal-800"
+            >
+              Buka 10.42.0.1:8000
+            </a>
+          </div>
+        )}
+
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 lg:p-6">
           {!snapshot ? (
-            <div className="flex h-64 items-center justify-center text-sm text-slate-500">
-              Memuat data dari server...
+            <div className="flex min-h-[16rem] flex-col items-center justify-center gap-3 text-center text-sm text-slate-500">
+              <span>Memuat data dari server...</span>
+              {!wsOnline && offlineCount >= 1 && !directLocal && (
+                <a
+                  href={HOTSPOT_DIRECT_URL}
+                  className="rounded-xl bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                >
+                  Pakai Hotspot Offline? Buka 10.42.0.1:8000
+                </a>
+              )}
             </div>
           ) : (
             <div key={`${tab}-${snapshot.simulation_enabled ? "sim" : "prod"}`} className="page">

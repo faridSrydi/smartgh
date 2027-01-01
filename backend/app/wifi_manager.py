@@ -277,7 +277,20 @@ def toggle_hotspot_sync(enable: bool) -> Dict[str, Any]:
         raise RuntimeError("Mode Hotspot hanya tersedia di Raspberry Pi 5 (Linux NetworkManager).")
 
     if enable:
-        # Ensure hotspot DNS mapping & profile exist
+        # Ensure hotspot DNS mapping (including DoH opt-out & instant local offline reply) & profile exist
+        hotspot_dns_conf = (
+            f"address=/smartgh.web.id/{AP_IP}\\n"
+            f"address=/www.smartgh.web.id/{AP_IP}\\n"
+            f"address=/smartgh.local/{AP_IP}\\n"
+            f"address=/smartgh/{AP_IP}\\n"
+            "address=/use-application-dns.net/\\n"
+            "address=/mask.icloud.com/\\n"
+            "address=/mask-h2.icloud.com/\\n"
+            "no-resolv\\n"
+            "domain-needed\\n"
+            "bogus-priv\\n"
+            "local-ttl=5\\n"
+        )
         subprocess.run(
             [
                 "sudo",
@@ -285,12 +298,12 @@ def toggle_hotspot_sync(enable: bool) -> Dict[str, Any]:
                 "bash",
                 "-c",
                 "mkdir -p /etc/NetworkManager/dnsmasq-shared.d && "
-                f"printf 'address=/smartgh.web.id/{AP_IP}\\naddress=/www.smartgh.web.id/{AP_IP}\\n' "
+                f"printf '{hotspot_dns_conf}' "
                 "> /etc/NetworkManager/dnsmasq-shared.d/smartgh-hotspot.conf && "
-                "systemctl stop dnsmasq 2>/dev/null || true",
+                "systemctl stop dnsmasq 2>/dev/null || true; sleep 1",
             ],
             capture_output=True,
-            timeout=8.0,
+            timeout=10.0,
         )
         existing = _run_nmcli(["-t", "-f", "NAME", "connection", "show"], timeout=6.0).stdout.splitlines()
         if AP_CON_NAME not in existing:

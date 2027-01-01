@@ -468,13 +468,59 @@ class SystemUpdateManager:
                             capture_output=True,
                             timeout=5.0,
                         )
-                        subprocess.run(["sudo", "-n", "systemctl", "daemon-reload"], capture_output=True, timeout=8.0)
+                        # Sinkronkan konfigurasi DNS Hotspot offline (termasuk opt-out DoH agar smartgh.web.id tembus lokal)
+                        hotspot_dns = (
+                            "address=/smartgh.web.id/10.42.0.1\n"
+                            "address=/www.smartgh.web.id/10.42.0.1\n"
+                            "address=/smartgh.local/10.42.0.1\n"
+                            "address=/smartgh/10.42.0.1\n"
+                            "address=/use-application-dns.net/\n"
+                            "address=/mask.icloud.com/\n"
+                            "address=/mask-h2.icloud.com/\n"
+                            "no-resolv\n"
+                            "domain-needed\n"
+                            "bogus-priv\n"
+                            "local-ttl=5\n"
+                        )
                         subprocess.run(
-                            ["sudo", "-n", "systemctl", "enable", "--now", "smartgh-wifi-fallback.service"],
+                            [
+                                "sudo",
+                                "-n",
+                                "bash",
+                                "-c",
+                                "mkdir -p /etc/NetworkManager/dnsmasq-shared.d && cat > /etc/NetworkManager/dnsmasq-shared.d/smartgh-hotspot.conf",
+                            ],
+                            input=hotspot_dns,
+                            text=True,
+                            capture_output=True,
+                            timeout=5.0,
+                        )
+                        # Tambahkan blok HTTP lokal (10.42.0.1 & smartgh.local) ke Caddyfile jika belum ada
+                        subprocess.run(
+                            [
+                                "sudo",
+                                "-n",
+                                "bash",
+                                "-c",
+                                "if [ -f /etc/caddy/Caddyfile ] && ! grep -q '10.42.0.1' /etc/caddy/Caddyfile; then "
+                                "printf '\\nhttp://10.42.0.1, http://smartgh.local, http://smartgh {\\n    reverse_proxy 127.0.0.1:8000\\n}\\n' >> /etc/caddy/Caddyfile && "
+                                "systemctl reload caddy 2>/dev/null || systemctl restart caddy 2>/dev/null || true; fi",
+                            ],
                             capture_output=True,
                             timeout=10.0,
                         )
-                        self._log("Service Auto-Hotspot Wi-Fi Fallback (SmartGreenhouse) aktif.")
+                        subprocess.run(["sudo", "-n", "systemctl", "daemon-reload"], capture_output=True, timeout=8.0)
+                        subprocess.run(
+                            ["sudo", "-n", "systemctl", "enable", "smartgh-wifi-fallback.service"],
+                            capture_output=True,
+                            timeout=8.0,
+                        )
+                        subprocess.run(
+                            ["sudo", "-n", "systemctl", "restart", "--no-block", "smartgh-wifi-fallback.service"],
+                            capture_output=True,
+                            timeout=8.0,
+                        )
+                        self._log("Service Auto-Hotspot & DNS Lokal (SmartGreenhouse) diperbarui.")
                     except Exception:
                         pass
 

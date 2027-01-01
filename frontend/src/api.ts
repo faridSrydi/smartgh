@@ -30,6 +30,24 @@ import type {
 } from "./types";
 
 const TOKEN_STORAGE_KEY = "smartgh_token";
+export const HOTSPOT_DIRECT_URL = "http://10.42.0.1:8000";
+
+export function isDirectLocalHost(): boolean {
+  if (typeof window === "undefined") return false;
+  const h = window.location.hostname;
+  return h === "10.42.0.1" || h === "localhost" || h === "127.0.0.1" || h.endsWith(".local");
+}
+
+export class NetworkOfflineError extends Error {
+  readonly isNetworkError = true;
+  constructor(message?: string) {
+    super(
+      message ||
+        "Tidak dapat terhubung ke server. Jika terhubung ke Hotspot SmartGreenhouse (tanpa internet), buka alamat lokal http://10.42.0.1:8000."
+    );
+    this.name = "NetworkOfflineError";
+  }
+}
 
 export function getStoredToken(): string | null {
   try {
@@ -58,11 +76,16 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(url, {
-    credentials: "same-origin",
-    ...options,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      credentials: "same-origin",
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new NetworkOfflineError();
+  }
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith("/api/auth/")) {
       setStoredToken(null);

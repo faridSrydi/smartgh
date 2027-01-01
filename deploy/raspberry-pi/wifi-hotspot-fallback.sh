@@ -27,6 +27,19 @@ ensure_ap_dns_config() {
 # Arahkan domain Smart Greenhouse ke IP Hotspot Pi saat mode offline tanpa Wi-Fi
 address=/${DOMAIN}/${AP_IP}
 address=/www.${DOMAIN}/${AP_IP}
+address=/smartgh.local/${AP_IP}
+address=/smartgh/${AP_IP}
+
+# Matikan DNS-over-HTTPS (DoH) & Private Relay agar browser langsung memakai DNS lokal Pi
+address=/use-application-dns.net/
+address=/mask.icloud.com/
+address=/mask-h2.icloud.com/
+
+# Jawab lokal seketika tanpa menunggu DNS upstream internet (mode offline)
+no-resolv
+domain-needed
+bogus-priv
+local-ttl=5
 EOF
 }
 
@@ -75,7 +88,12 @@ start_hotspot() {
   ensure_ap_profile
   # Hentikan dnsmasq sistem sementara agar dnsmasq internal NetworkManager bisa bind port 53 di 10.42.0.1
   systemctl stop dnsmasq 2>/dev/null || true
+  sleep 1
+  nmcli connection down "$AP_CON_NAME" >/dev/null 2>&1 || true
   nmcli connection up "$AP_CON_NAME" >/dev/null 2>&1 || true
+  # Pastikan backend & Caddy aktif melayani 10.42.0.1 (port 80/443/8000)
+  systemctl start smart-greenhouse-backend.service 2>/dev/null || true
+  systemctl start caddy.service 2>/dev/null || true
   sleep 2
   notify_hotspot_buzzer
 }
