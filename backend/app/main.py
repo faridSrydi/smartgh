@@ -1116,10 +1116,13 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
 
         @app.get("/{full_path:path}")
         def serve_spa(full_path: str):
+            no_cache = {"Cache-Control": "no-cache, no-store, must-revalidate"}
             candidate = FRONTEND_DIST_DIR / full_path
             if full_path and candidate.is_file():
+                if full_path in ("sw.js", "registerSW.js", "index.html") or full_path.endswith(".html"):
+                    return FileResponse(str(candidate), headers=no_cache)
                 return FileResponse(str(candidate))
-            return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+            return FileResponse(str(FRONTEND_DIST_DIR / "index.html"), headers=no_cache)
 
     return app
 

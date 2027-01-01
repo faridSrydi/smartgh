@@ -8,6 +8,12 @@ export default defineConfig({
     VitePWA({
       registerType: "autoUpdate",
       includeAssets: ["icon.svg"],
+      workbox: {
+        cleanupOutdatedCaches: true,
+        clientsClaim: true,
+        skipWaiting: true,
+        navigateFallbackDenylist: [/^\/api\//, /^\/alat3d\//, /^\/ws/],
+      },
       manifest: {
         name: "DSS Smart Greenhouse Berbasis LCA",
         short_name: "DSS Greenhouse",
