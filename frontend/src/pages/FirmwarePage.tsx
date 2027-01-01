@@ -2,11 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   Plug,
+  Radio,
   RefreshCw,
   Send,
+  Settings,
   Square,
   Terminal,
   Trash2,
@@ -22,6 +26,8 @@ import type {
   Esp1PinMap,
   FirmwareJob,
   FirmwareStatusResponse,
+  PiWifiNetwork,
+  PiWifiStatusResponse,
   SystemUpdateJob,
   SystemUpdateStatusResponse,
   TerminalInfoResponse,
@@ -47,13 +53,27 @@ const DEFAULT_PIN_MAP: Esp1PinMap = {
 };
 
 export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
-  const [section, setSection] = useState<"connect" | "flash" | "terminal">("connect");
+  const [section, setSection] = useState<"connect" | "flash" | "terminal" | "system">("connect");
   const [confirmClearDb, setConfirmClearDb] = useState(false);
   const [clearingDb, setClearingDb] = useState(false);
+  const [showEspWifiForm, setShowEspWifiForm] = useState(false);
+
+  // Raspberry Pi Wi-Fi & Auto-Hotspot state
+  const [piWifi, setPiWifi] = useState<PiWifiStatusResponse | null>(null);
+  const [wifiNetworks, setWifiNetworks] = useState<PiWifiNetwork[]>([]);
+  const [scanningWifi, setScanningWifi] = useState(false);
+  const [wifiSsidInput, setWifiSsidInput] = useState("");
+  const [wifiPassInput, setWifiPassInput] = useState("");
+  const [connectingWifi, setConnectingWifi] = useState(false);
+  const [togglingHotspot, setTogglingHotspot] = useState(false);
+
+  // OTA GitHub update state
   const [sysUpdate, setSysUpdate] = useState<SystemUpdateStatusResponse | null>(null);
   const [updateJob, setUpdateJob] = useState<SystemUpdateJob | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [restartingWait, setRestartingWait] = useState(false);
+
+  // ESP32 #1 GPIO Pin Map state
   const [pinMap, setPinMap] = useState<Esp1PinMap>(DEFAULT_PIN_MAP);
   const [savingPins, setSavingPins] = useState(false);
   const [testingLamps, setTestingLamps] = useState(false);
@@ -67,6 +87,8 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const [termHistory, setTermHistory] = useState<string[]>([]);
   const [termHistIdx, setTermHistIdx] = useState<number>(-1);
   const termEndRef = useRef<HTMLDivElement | null>(null);
+
+  // USB Serial & Firmware Flasher state
   const [connStatus, setConnStatus] = useState<ConnectionStatusResponse | null>(null);
   const [status, setStatus] = useState<FirmwareStatusResponse | null>(null);
   const [selectedPort, setSelectedPort] = useState<string>("");
@@ -82,7 +104,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const [pushingCfg, setPushingCfg] = useState(false);
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  // Wi-Fi / Mode Config form (disimpan ke NVS Preferences ESP32 tanpa compile ulang)
+  // Optional ESP32 Wi-Fi/MQTT push form
   const [cfgMode, setCfgMode] = useState<"usb" | "wifi" | "auto">("auto");
   const [cfgVia, setCfgVia] = useState<"usb" | "mqtt">("usb");
   const [cfgPort, setCfgPort] = useState<string>("");
@@ -97,12 +119,13 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const loadAll = useCallback(async () => {
     setScanning(true);
     try {
-      const [fw, conn, upd, pins, tInfo] = await Promise.all([
+      const [fw, conn, upd, pins, tInfo, wInfo] = await Promise.all([
         api.getFirmwareStatus(),
         api.getConnectionsStatus(),
         api.getSystemUpdateStatus().catch(() => null),
         api.getEsp1Pins().catch(() => null),
         api.getTerminalInfo().catch(() => null),
+        api.getPiWifiStatus().catch(() => null),
       ]);
       setStatus(fw);
       setConnStatus(conn);
@@ -117,6 +140,9 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       if (tInfo) {
         setTermInfo(tInfo);
         setTermCwd((prev) => prev || tInfo.default_cwd);
+      }
+      if (wInfo) {
+        setPiWifi(wInfo);
       }
 
       const firstPort = conn.ports[0]?.device || fw.ports[0]?.device || "";
@@ -197,7 +223,6 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
           setRestartingWait(true);
         }
       } catch {
-        // Backend is restarting via systemd (transient 502/network error expected for ~2-4s)
         sawDown = true;
         readyTicks = 0;
         setRestartingWait(true);
@@ -210,6 +235,74 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
     termEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [termEntries.length]);
 
+  // ---------- Raspberry Pi Wi-Fi & Hotspot Handlers ----------
+  const handleScanWifi = async () => {
+    setScanningWifi(true);
+    setNotice(null);
+    try {
+      const res = await api.scanPiWifi();
+      setWifiNetworks(res.networks);
+      if (res.networks.length === 0) {
+        setNotice({ type: "err", text: "Belum ada jaringan Wi-Fi terdeteksi di sekitar Raspberry Pi." });
+      }
+    } catch (e) {
+      setNotice({ type: "err", text: (e as Error).message });
+    } finally {
+      setScanningWifi(false);
+    }
+  };
+
+  const handleConnectPiWifi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!wifiSsidInput.trim()) return;
+    setConnectingWifi(true);
+    setNotice(null);
+    try {
+      const res = await api.connectPiWifi(wifiSsidInput.trim(), wifiPassInput);
+      setPiWifi(res.status);
+      setWifiPassInput("");
+      setNotice({
+        type: "ok",
+        text: `Raspberry Pi berhasil terhubung ke Wi-Fi "${res.ssid}" (IP: ${res.status.ip_address || "-"}).`,
+      });
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    } finally {
+      setConnectingWifi(false);
+    }
+  };
+
+  const handleToggleHotspot = async (enable: boolean) => {
+    setTogglingHotspot(true);
+    setNotice(null);
+    try {
+      const res = await api.togglePiHotspot(enable);
+      setPiWifi(res.status);
+      setNotice({
+        type: "ok",
+        text: enable
+          ? `Mode Hotspot "${res.status.hotspot_ssid}" aktif! Sambungkan HP/laptop ke Wi-Fi "${res.status.hotspot_ssid}" lalu buka https://smartgh.web.id.`
+          : "Mode Hotspot dimatikan — Raspberry Pi kembali menyambung ke Wi-Fi tersimpan.",
+      });
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    } finally {
+      setTogglingHotspot(false);
+    }
+  };
+
+  const handleForgetWifi = async (name: string) => {
+    setNotice(null);
+    try {
+      const res = await api.forgetPiWifi(name);
+      setPiWifi(res.status);
+      setNotice({ type: "ok", text: `Wi-Fi "${name}" dihapus dari daftar tersimpan.` });
+    } catch (err) {
+      setNotice({ type: "err", text: (err as Error).message });
+    }
+  };
+
+  // ---------- Terminal Handler ----------
   const executeTerminalCmd = async (rawCommand: string) => {
     const cmd = rawCommand.trim();
     if (!cmd || termRunning) return;
@@ -257,6 +350,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
     }
   };
 
+  // ---------- System Update Handlers ----------
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
     setNotice(null);
@@ -267,12 +361,12 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       if (res.last_check?.up_to_date) {
         setNotice({
           type: "ok",
-          text: `Server sudah menggunakan versi paling baru dari GitHub (commit ${res.last_check.local_commit}).`,
+          text: `Server sudah menggunakan versi paling baru (commit ${res.last_check.local_commit}).`,
         });
       } else if (res.last_check) {
         setNotice({
           type: "ok",
-          text: `Tersedia ${res.last_check.behind_count} pembaruan baru di GitHub (${res.last_check.local_commit} → ${res.last_check.remote_commit}). Klik "Update Server Sekarang" untuk memasang.`,
+          text: `Tersedia ${res.last_check.behind_count} pembaruan baru di GitHub (${res.last_check.local_commit} → ${res.last_check.remote_commit}).`,
         });
       }
     } catch (e) {
@@ -292,7 +386,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
     }
   };
 
-  // Auto-swap pin helper so all 3 pins in a group always remain unique with zero conflict errors
+  // ---------- Pin Swap Handlers ----------
   const handleSwapPumpPin = (
     key: "pump_nutrient_a" | "pump_nutrient_b" | "pump_ph_down",
     nextPin: 25 | 26 | 33
@@ -348,7 +442,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       if (res.ack && res.ack.saved) {
         setNotice({
           type: "ok",
-          text: `Mapping pin tersimpan permanen di ESP32 #1 (${res.via})! Lampu akan berkedip berurutan Merah → Kuning → Hijau untuk verifikasi.`,
+          text: `Mapping pin tersimpan permanen di ESP32 #1 (${res.via})! Lampu akan berkedip berurutan Merah → Kuning → Hijau.`,
         });
       } else {
         setNotice({
@@ -371,7 +465,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       setNotice({
         type: res.sent ? "ok" : "err",
         text: res.ack
-          ? "Tes urutan pilot lamp dijalankan: perhatikan kedipan Merah → Kuning → Hijau pada panel."
+          ? "Tes urutan lampu dijalankan: perhatikan kedipan Merah → Kuning → Hijau pada panel."
           : res.note || "Perintah tes lampu dikirim ke ESP32 #1.",
       });
     } catch (e) {
@@ -381,6 +475,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
     }
   };
 
+  // ---------- USB & Firmware Handlers ----------
   const handleConnectUsb = async (port: string) => {
     setBusyPort(port);
     setNotice(null);
@@ -389,8 +484,8 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       setNotice({
         type: "ok",
         text: res.node_id
-          ? `Port ${port} berhasil terhubung dan terdeteksi sebagai ${res.node_id.toUpperCase()}!`
-          : `Port ${port} terhubung! Menunggu paket identifikasi dari ESP32...`,
+          ? `Port ${port} terhubung sebagai ${res.node_id.toUpperCase()}!`
+          : `Port ${port} terhubung! Menunggu respons ESP32...`,
       });
       await loadAll();
     } catch (err) {
@@ -444,7 +539,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
   const handleProbe = async () => {
     if (!selectedPort) {
-      setNotice({ type: "err", text: "Pilih port COM / USB terlebih dahulu." });
+      setNotice({ type: "err", text: "Pilih port USB terlebih dahulu." });
       return;
     }
     setNotice(null);
@@ -458,7 +553,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
   const handleFlash = async () => {
     if (!selectedPort) {
-      setNotice({ type: "err", text: "Pilih port COM / USB terlebih dahulu." });
+      setNotice({ type: "err", text: "Pilih port USB terlebih dahulu." });
       return;
     }
     setNotice(null);
@@ -495,7 +590,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       const res = await api.uploadFirmwareBin(targetId, file, uploadOffset);
       setNotice({
         type: "ok",
-        text: `File ${res.binary.filename} (${Math.round(res.binary.size_bytes / 1024)} KB, offset ${res.binary.flash_offset}) siap di-flash ke ${targetId}.`,
+        text: `File ${res.binary.filename} (${Math.round(res.binary.size_bytes / 1024)} KB) siap di-flash.`,
       });
       await loadAll();
     } catch (err) {
@@ -513,7 +608,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       setConfirmClearDb(false);
       setNotice({
         type: "ok",
-        text: "Semua data database berhasil dibersihkan (riwayat sensor, listrik, dosing, alarm, tanaman, dan siklus LCA kembali kosong).",
+        text: "Semua data database berhasil dibersihkan.",
       });
       await loadAll();
       onResetDb?.();
@@ -526,41 +621,31 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
   const isRunning = job?.status === "running";
 
+  const SUB_TABS = [
+    { id: "connect", label: "Wi-Fi & USB", icon: Wifi },
+    { id: "flash", label: "Pin & Firmware", icon: Cpu },
+    { id: "terminal", label: "Terminal Pi", icon: Terminal },
+    { id: "system", label: "Sistem & Update", icon: Settings },
+  ] as const;
+
   return (
-    <div className="space-y-6">
-      {/* Sub-tab Switcher: Koneksi USB & Wi-Fi | Install Firmware */}
+    <div className="space-y-5">
+      {/* 4 Clean Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
-          <button
-            onClick={() => setSection("connect")}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
-              section === "connect"
-                ? "bg-teal-700 text-white"
-                : "text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            <Usb className="h-4 w-4" /> Koneksi Kabel USB & Wi-Fi
-          </button>
-          <button
-            onClick={() => setSection("flash")}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
-              section === "flash"
-                ? "bg-teal-700 text-white"
-                : "text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            <Download className="h-4 w-4" /> Install Firmware (.bin)
-          </button>
-          <button
-            onClick={() => setSection("terminal")}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
-              section === "terminal"
-                ? "bg-teal-700 text-white"
-                : "text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            <Terminal className="h-4 w-4" /> Terminal Raspberry Pi
-          </button>
+        <div className="flex flex-wrap gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+          {SUB_TABS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setSection(id)}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                section === id
+                  ? "bg-pine text-white shadow-sm"
+                  : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" /> {label}
+            </button>
+          ))}
         </div>
 
         <button
@@ -568,7 +653,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
           disabled={scanning || isRunning}
           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} /> Scan Ulang Port COM
+          <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} /> Refresh Status
         </button>
       </div>
 
@@ -589,29 +674,223 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
         </div>
       )}
 
-      {/* ==================== SECTION 1: KONEKSI USB & WI-FI ==================== */}
+      {/* ==================== TAB 1: WI-FI RASPBERRY PI & KONEKSI USB ==================== */}
       {section === "connect" && (
-        <div className="space-y-6">
-          {/* Panel A: Live USB COM Port Connection */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="space-y-5">
+          {/* Card 1: Raspberry Pi Wi-Fi & Auto-Hotspot Offline */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Usb className="h-4 w-4 text-teal-700" /> Koneksi via Kabel Data USB (Port COM)
+                  <Wifi className="h-4 w-4 text-teal-700" /> Wi-Fi &amp; Hotspot Offline Raspberry Pi
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Colok ESP32 #1 dan/atau ESP32 #2 lewat kabel data USB, lalu klik <strong>Hubungkan</strong>. Sistem otomatis mengenali mana ESP32 #1 dan ESP32 #2.
+                  Pindah jaringan Wi-Fi tanpa layar &amp; tanpa terminal. Jika tidak ada Wi-Fi di lokasi, Raspberry Pi otomatis memancarkan Hotspot <strong>{piWifi?.hotspot_ssid || "SmartGreenhouse"}</strong> (password: <code>{piWifi?.hotspot_pass || "smartgh423"}</code>) agar dashboard tetap bisa dibuka offline di <strong>https://smartgh.web.id</strong>.
                 </p>
               </div>
-              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
-                Terhubung: {connStatus?.connected_ports.length ?? 0} port
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-bold ${
+                  piWifi?.mode === "wifi"
+                    ? "bg-emerald-100 text-emerald-800"
+                    : piWifi?.mode === "hotspot"
+                    ? "bg-amber-100 text-amber-900"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {piWifi?.mode === "wifi"
+                  ? `Wi-Fi: ${piWifi.current_ssid || "Terhubung"}`
+                  : piWifi?.mode === "hotspot"
+                  ? `Mode Hotspot: ${piWifi.hotspot_ssid}`
+                  : piWifi?.available
+                  ? "Belum Tersambung"
+                  : "Server Non-Pi"}
               </span>
             </div>
 
-            <div className="mt-4 space-y-2.5">
+            {piWifi && !piWifi.available ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-500">
+                {piWifi.note}
+              </div>
+            ) : (
+              <div className="grid gap-4 lg:grid-cols-2">
+                {/* Left: Scan & Connect New Wi-Fi */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-800">Sambungkan ke Wi-Fi Baru</span>
+                    <button
+                      type="button"
+                      disabled={scanningWifi || connectingWifi}
+                      onClick={handleScanWifi}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-600 bg-white px-3 py-1.5 text-[11px] font-bold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${scanningWifi ? "animate-spin" : ""}`} />
+                      {scanningWifi ? "Memindai..." : "Scan Wi-Fi"}
+                    </button>
+                  </div>
+
+                  {wifiNetworks.length > 0 && (
+                    <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                      {wifiNetworks.map((net) => (
+                        <button
+                          key={net.ssid}
+                          type="button"
+                          onClick={() => setWifiSsidInput(net.ssid)}
+                          className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition ${
+                            wifiSsidInput === net.ssid
+                              ? "border-teal-600 bg-teal-50 font-bold text-teal-900"
+                              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          <span className="truncate">
+                            {net.ssid} {net.in_use ? "✓" : ""}
+                          </span>
+                          <span className="ml-2 shrink-0 text-[11px] text-slate-400">
+                            {net.signal}% • {net.security}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleConnectPiWifi} className="space-y-2.5 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-600">Nama Wi-Fi (SSID)</label>
+                      <input
+                        required
+                        type="text"
+                        placeholder="Klik hasil scan atau ketik nama Wi-Fi"
+                        value={wifiSsidInput}
+                        onChange={(e) => setWifiSsidInput(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600">Password Wi-Fi</label>
+                      <input
+                        type="password"
+                        placeholder="Kosongkan jika Wi-Fi tanpa password"
+                        value={wifiPassInput}
+                        onChange={(e) => setWifiPassInput(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={connectingWifi || !wifiSsidInput.trim()}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:bg-slate-300"
+                    >
+                      <Wifi className="h-3.5 w-3.5" />
+                      {connectingWifi ? "Menyambungkan..." : "Simpan & Hubungkan Wi-Fi"}
+                    </button>
+                  </form>
+                </div>
+
+                {/* Right: Hotspot Controls & Saved Wi-Fi List */}
+                <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                  <div className="space-y-3">
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 font-bold text-amber-900">
+                          <Radio className="h-3.5 w-3.5" /> Hotspot Offline Otomatis
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-amber-800">
+                          {piWifi?.ip_address || piWifi?.hotspot_ip || "10.42.0.1"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-amber-800/90">
+                        SSID: <strong>{piWifi?.hotspot_ssid || "SmartGreenhouse"}</strong> • Pass: <strong>{piWifi?.hotspot_pass || "smartgh423"}</strong>
+                      </p>
+                      <div className="mt-2.5 flex gap-2">
+                        {piWifi?.mode === "hotspot" ? (
+                          <button
+                            type="button"
+                            disabled={togglingHotspot}
+                            onClick={() => handleToggleHotspot(false)}
+                            className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            {togglingHotspot ? "Memproses..." : "Matikan Hotspot & Cari Wi-Fi"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={togglingHotspot}
+                            onClick={() => handleToggleHotspot(true)}
+                            className="rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                          >
+                            {togglingHotspot ? "Menyalakan..." : "Aktifkan Mode Hotspot Sekarang"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] font-bold uppercase text-slate-500">
+                        Wi-Fi Tersimpan ({piWifi?.saved_networks.length || 0})
+                      </div>
+                      <div className="mt-2 max-h-36 space-y-1.5 overflow-y-auto">
+                        {!piWifi || piWifi.saved_networks.length === 0 ? (
+                          <div className="text-xs text-slate-400">Belum ada Wi-Fi tersimpan.</div>
+                        ) : (
+                          piWifi.saved_networks.map((s) => (
+                            <div
+                              key={s.name}
+                              className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                            >
+                              <span className="font-semibold text-slate-800">
+                                {s.name}{" "}
+                                {s.active && (
+                                  <span className="ml-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                    Aktif
+                                  </span>
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleForgetWifi(s.name)}
+                                className="text-[11px] font-semibold text-red-600 hover:underline"
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Card 2: Koneksi Kabel USB ESP32 */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Usb className="h-4 w-4 text-teal-700" /> Koneksi Kabel USB ESP32
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  ESP32 #1 dan ESP32 #2 otomatis terdeteksi saat dicolok lewat kabel data USB.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {(connStatus?.devices || []).map((d) => (
+                  <span
+                    key={d.node_id}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                      d.online ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-500"
+                    }`}
+                  >
+                    {d.node_id} {d.firmware ? `v${d.firmware}` : ""} • {d.online ? "ON" : "OFF"}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
               {!connStatus || connStatus.ports.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-500">
-                  Belum ada port COM / USB terdeteksi. Colok kabel data ESP32 lalu klik <strong>Scan Ulang Port COM</strong>.
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-5 text-center text-xs text-slate-500">
+                  Belum ada port USB terdeteksi. Colok kabel data ESP32 lalu klik <strong>Refresh Status</strong>.
                 </div>
               ) : (
                 connStatus.ports.map((p) => (
@@ -625,14 +904,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                   >
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-bold text-slate-900">
-                          {p.device}
-                        </span>
-                        {p.is_likely_esp32 && (
-                          <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-800">
-                            ESP32 / USB-UART
-                          </span>
-                        )}
+                        <span className="font-mono text-sm font-bold text-slate-900">{p.device}</span>
                         {p.node_id ? (
                           <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
                             {p.node_id}
@@ -654,7 +926,6 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                         <button
                           disabled={busyPort === p.device}
                           onClick={() => handleConnectUsb(p.device)}
-                          title="Reset & hubungkan ulang port ini tanpa mereset ESP32"
                           className="inline-flex items-center gap-1.5 rounded-xl border border-teal-600 bg-white px-3 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
                         >
                           <RefreshCw className={`h-3.5 w-3.5 ${busyPort === p.device ? "animate-spin" : ""}`} /> Hubungkan Ulang
@@ -680,242 +951,161 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 ))
               )}
             </div>
-          </div>
 
-          {/* Panel B: Wi-Fi & MQTT Server Info + Push Config to ESP32 NVS */}
-          <div className="grid gap-4 lg:grid-cols-3">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-              <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <Wifi className="h-4 w-4 text-teal-700" /> Alamat Server Wi-Fi (MQTT)
-              </h3>
-              <p className="text-xs text-slate-500">
-                ESP32 yang memakai mode <strong>Wi-Fi</strong> atau <strong>Auto</strong> mengirim data ke broker MQTT di server ini:
-              </p>
+            {/* Collapsible Optional Advanced ESP32 Wi-Fi MQTT Config */}
+            <div className="border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setShowEspWifiForm(!showEspWifiForm)}
+                className="flex w-full items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900"
+              >
+                <span>Pengaturan Lanjutan: Mode Wi-Fi / MQTT untuk ESP32 (Opsional)</span>
+                {showEspWifiForm ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+              </button>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs">
-                  <span className="text-slate-500">Status Broker MQTT</span>
-                  <span
-                    className={`font-bold ${
-                      connStatus?.mqtt_connected ? "text-emerald-700" : "text-amber-700"
-                    }`}
-                  >
-                    {connStatus?.mqtt_connected ? `AKTIF (Port ${connStatus.mqtt_port})` : "OFFLINE"}
-                  </span>
-                </div>
-                <div className="rounded-xl bg-slate-50 p-3 text-xs">
-                  <div className="text-[11px] font-semibold text-slate-500">
-                    IP LAN Server (klik untuk isi otomatis):
+              {showEspWifiForm && (
+                <form onSubmit={handlePushConfig} className="mt-4 space-y-4 rounded-xl bg-slate-50 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-600">
+                      IP Server MQTT: <strong>{connStatus?.lan_ips.join(", ") || "-"}</strong> (Port {connStatus?.mqtt_port || 1883})
+                    </span>
+                    <span className={connStatus?.mqtt_connected ? "font-bold text-emerald-700" : "font-bold text-amber-700"}>
+                      Broker MQTT: {connStatus?.mqtt_connected ? "AKTIF" : "OFFLINE"}
+                    </span>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {(connStatus?.lan_ips || []).length === 0 ? (
-                      <span className="text-slate-400">Tidak terdeteksi</span>
-                    ) : (
-                      connStatus!.lan_ips.map((ip) => (
-                        <button
-                          key={ip}
-                          type="button"
-                          onClick={() => setCfgHost(ip)}
-                          className="rounded-lg border border-teal-200 bg-white px-2.5 py-1 font-mono text-xs font-bold text-teal-800 hover:bg-teal-50"
+
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {[
+                      { id: "usb", label: "Kabel USB saja", desc: "Paling stabil" },
+                      { id: "wifi", label: "Wi-Fi MQTT saja", desc: "Tanpa kabel data" },
+                      { id: "auto", label: "Auto (USB + Wi-Fi)", desc: "Keduanya aktif" },
+                    ].map((m) => (
+                      <button
+                        type="button"
+                        key={m.id}
+                        onClick={() => setCfgMode(m.id as "usb" | "wifi" | "auto")}
+                        className={`rounded-xl border p-2.5 text-left transition ${
+                          cfgMode === m.id
+                            ? "border-teal-600 bg-teal-50 ring-2 ring-teal-200"
+                            : "border-slate-200 bg-white"
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-slate-900">{m.label}</div>
+                        <div className="text-[11px] text-slate-500">{m.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-600">Kirim Lewat</label>
+                      <select
+                        value={cfgVia}
+                        onChange={(e) => setCfgVia(e.target.value as "usb" | "mqtt")}
+                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
+                      >
+                        <option value="usb">Kabel USB</option>
+                        <option value="mqtt">Wi-Fi MQTT</option>
+                      </select>
+                    </div>
+                    {cfgVia === "usb" ? (
+                      <div>
+                        <label className="block font-semibold text-slate-600">Port USB ESP32</label>
+                        <select
+                          value={cfgPort}
+                          onChange={(e) => setCfgPort(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
                         >
-                          {ip}
-                        </button>
-                      ))
+                          {!connStatus || connStatus.ports.length === 0 ? (
+                            <option value="">Tidak ada port</option>
+                          ) : (
+                            connStatus.ports.map((p) => (
+                              <option key={p.device} value={p.device}>
+                                {p.device} — {p.node_id ? p.node_id.toUpperCase() : p.description}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block font-semibold text-slate-600">Node Target</label>
+                        <select
+                          value={cfgNode}
+                          onChange={(e) => setCfgNode(e.target.value as "esp32_1" | "esp32_2")}
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2"
+                        >
+                          <option value="esp32_1">ESP32 #1 (Air &amp; Dosing)</option>
+                          <option value="esp32_2">ESP32 #2 (Listrik AC)</option>
+                        </select>
+                      </div>
                     )}
                   </div>
-                </div>
-              </div>
 
-              <div className="border-t border-slate-100 pt-3">
-                <div className="text-[11px] font-bold uppercase text-slate-500">Node Terdeteksi</div>
-                <div className="mt-2 space-y-1.5 text-xs">
-                  {(connStatus?.devices || []).length === 0 ? (
-                    <div className="text-slate-400">Belum ada ESP32 online.</div>
-                  ) : (
-                    connStatus!.devices.map((d) => (
-                      <div
-                        key={d.node_id}
-                        className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-1.5"
-                      >
-                        <div>
-                          <span className="font-semibold text-slate-800">{d.node_id}</span>
-                          {d.firmware && (
-                            <span className="ml-1.5 font-mono text-[10px] text-slate-500">
-                              v{d.firmware}
-                            </span>
-                          )}
-                        </div>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            d.online
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-red-100 text-red-700"
-                          }`}
-                        >
-                          {d.online ? `${d.transport} • ON` : "OFF"}
-                        </span>
-                      </div>
-                    ))
+                  {cfgMode !== "usb" && (
+                    <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                      <input
+                        required
+                        type="text"
+                        placeholder="Nama Wi-Fi (SSID) 2.4 GHz"
+                        value={cfgSsid}
+                        onChange={(e) => setCfgSsid(e.target.value)}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2"
+                      />
+                      <input
+                        type="password"
+                        placeholder="Password Wi-Fi"
+                        value={cfgPass}
+                        onChange={(e) => setCfgPass(e.target.value)}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2"
+                      />
+                      <input
+                        required
+                        type="text"
+                        placeholder="IP Server MQTT"
+                        value={cfgHost}
+                        onChange={(e) => setCfgHost(e.target.value)}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono"
+                      />
+                      <input
+                        required
+                        type="number"
+                        value={cfgMqttPort}
+                        onChange={(e) => setCfgMqttPort(Number(e.target.value))}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
                   )}
-                </div>
-              </div>
-            </div>
 
-            {/* Push Wi-Fi / Mode Config Form */}
-            <form
-              onSubmit={handlePushConfig}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4 lg:col-span-2"
-            >
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Atur Mode Koneksi (USB / Wi-Fi / Auto) ke ESP32 — Tanpa Compile Ulang
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Pengaturan disimpan permanen di memori flash (NVS) ESP32. Setelah disetel ke <strong>Wi-Fi</strong> atau <strong>Auto</strong>, kabel USB boleh dicabut dan ESP32 langsung kirim data lewat Wi-Fi.
-                </p>
-              </div>
-
-              {/* Mode Selector */}
-              <div className="grid gap-2 sm:grid-cols-3">
-                {[
-                  { id: "usb", label: "Kabel USB saja", desc: "Paling stabil, Wi-Fi dimatikan" },
-                  { id: "wifi", label: "Wi-Fi MQTT saja", desc: "Tanpa kabel data ke server" },
-                  { id: "auto", label: "Auto (USB + Wi-Fi)", desc: "Keduanya aktif bersamaan" },
-                ].map((m) => (
-                  <button
-                    type="button"
-                    key={m.id}
-                    onClick={() => setCfgMode(m.id as "usb" | "wifi" | "auto")}
-                    className={`rounded-xl border p-3 text-left transition ${
-                      cfgMode === m.id
-                        ? "border-teal-600 bg-teal-50 ring-2 ring-teal-200"
-                        : "border-slate-200 bg-white hover:bg-slate-50"
-                    }`}
-                  >
-                    <div className="text-xs font-bold text-slate-900">{m.label}</div>
-                    <div className="mt-0.5 text-[11px] text-slate-500">{m.desc}</div>
-                  </button>
-                ))}
-              </div>
-
-              {/* Target delivery: via USB COM port or via MQTT */}
-              <div className="grid gap-3 sm:grid-cols-2 text-xs">
-                <div>
-                  <label className="block font-semibold text-slate-600">Kirim Pengaturan Lewat</label>
-                  <select
-                    value={cfgVia}
-                    onChange={(e) => setCfgVia(e.target.value as "usb" | "mqtt")}
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-medium"
-                  >
-                    <option value="usb">Kabel USB (Port COM)</option>
-                    <option value="mqtt">Wi-Fi MQTT (Node sudah online)</option>
-                  </select>
-                </div>
-
-                {cfgVia === "usb" ? (
-                  <div>
-                    <label className="block font-semibold text-slate-600">Pilih Port COM ESP32</label>
-                    <select
-                      value={cfgPort}
-                      onChange={(e) => setCfgPort(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-medium"
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={pushingCfg || (cfgVia === "usb" && !cfgPort)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:bg-slate-300"
                     >
-                      {!connStatus || connStatus.ports.length === 0 ? (
-                        <option value="">Tidak ada port COM terdeteksi</option>
-                      ) : (
-                        connStatus.ports.map((p) => (
-                          <option key={p.device} value={p.device}>
-                            {p.device} — {p.node_id ? p.node_id.toUpperCase() : p.description}
-                          </option>
-                        ))
-                      )}
-                    </select>
+                      <Send className="h-3.5 w-3.5" />
+                      {pushingCfg ? "Mengirim..." : "Simpan ke ESP32"}
+                    </button>
                   </div>
-                ) : (
-                  <div>
-                    <label className="block font-semibold text-slate-600">Pilih Node Target</label>
-                    <select
-                      value={cfgNode}
-                      onChange={(e) => setCfgNode(e.target.value as "esp32_1" | "esp32_2")}
-                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-medium"
-                    >
-                      <option value="esp32_1">ESP32 #1 (Kualitas Air & Dosing)</option>
-                      <option value="esp32_2">ESP32 #2 (Listrik AC PZEM)</option>
-                    </select>
-                  </div>
-                )}
-              </div>
-
-              {/* Wi-Fi & MQTT fields (shown when wifi or auto) */}
-              {cfgMode !== "usb" && (
-                <div className="grid gap-3 sm:grid-cols-2 text-xs">
-                  <div>
-                    <label className="block font-semibold text-slate-600">Nama Wi-Fi (SSID) 2.4 GHz</label>
-                    <input
-                      required
-                      type="text"
-                      placeholder="Contoh: WiFi_Greenhouse"
-                      value={cfgSsid}
-                      onChange={(e) => setCfgSsid(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-600">Password Wi-Fi</label>
-                    <input
-                      type="password"
-                      placeholder="Password Wi-Fi"
-                      value={cfgPass}
-                      onChange={(e) => setCfgPass(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-600">IP Server MQTT (Laptop / Pi 5)</label>
-                    <input
-                      required
-                      type="text"
-                      placeholder="192.168.1.50"
-                      value={cfgHost}
-                      onChange={(e) => setCfgHost(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-600">Port MQTT</label>
-                    <input
-                      required
-                      type="number"
-                      value={cfgMqttPort}
-                      onChange={(e) => setCfgMqttPort(Number(e.target.value))}
-                      className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
-                    />
-                  </div>
-                </div>
+                </form>
               )}
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={pushingCfg || (cfgVia === "usb" && !cfgPort)}
-                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:bg-slate-300"
-                >
-                  <Send className="h-4 w-4" />
-                  {pushingCfg ? "Mengirim..." : "Kirim & Simpan ke ESP32"}
-                </button>
-              </div>
-            </form>
+            </div>
           </div>
+        </div>
+      )}
 
-          {/* Panel C: Tukar Pin GPIO Pompa Dosing & Pilot Lamp (Tanpa Solder Ulang) */}
+      {/* ==================== TAB 2: TUKAR PIN & INSTALL FIRMWARE ==================== */}
+      {section === "flash" && (
+        <div className="space-y-5">
+          {/* Card 1: Tukar Pin GPIO Pompa Dosing & Pilot Lamp */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
                   <Cpu className="h-4 w-4 text-teal-700" /> Tukar Pin Pompa Dosing &amp; Lampu Pilot (Tanpa Solder Ulang)
-                </h3>
+                </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Jika kabel pompa atau warna lampu pilot terbalik setelah disolder, cukup tukar pinnya di sini. Pengaturan disimpan permanen di memori ESP32 #1 (tidak hilang saat listrik mati).
+                  Tukar pin bila kabel pompa atau warna lampu pilot terbalik. Tersimpan permanen di memori ESP32 #1 (`v1.4.3+`).
                 </p>
               </div>
               <button
@@ -929,10 +1119,9 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              {/* 3 Pompa Dosing */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                <div className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                  Mapping 3 Pompa Dosing (GPIO 25 / 26 / 33)
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                <div className="text-xs font-bold uppercase text-slate-600">
+                  3 Pompa Dosing (GPIO 25 / 26 / 33)
                 </div>
                 {(
                   [
@@ -943,7 +1132,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 ).map((item) => (
                   <div
                     key={item.key}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2 border border-slate-200/80"
+                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-3 py-2"
                   >
                     <div>
                       <div className="text-xs font-bold text-slate-800">{item.label}</div>
@@ -964,36 +1153,20 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 ))}
               </div>
 
-              {/* 3 Pilot Lamp */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                <div className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                  Mapping 3 Lampu Pilot (GPIO 13 / 19 / 23)
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+                <div className="text-xs font-bold uppercase text-slate-600">
+                  3 Lampu Pilot (GPIO 13 / 19 / 23)
                 </div>
                 {(
                   [
-                    {
-                      key: "lamp_red",
-                      label: "Lampu Merah (Indikator pH Down)",
-                      dot: "bg-red-500",
-                      hint: "Bawaan: GPIO 13",
-                    },
-                    {
-                      key: "lamp_yellow",
-                      label: "Lampu Kuning (Indikator Nutrisi A)",
-                      dot: "bg-amber-400",
-                      hint: "Bawaan: GPIO 19",
-                    },
-                    {
-                      key: "lamp_green",
-                      label: "Lampu Hijau (Indikator Nutrisi B)",
-                      dot: "bg-emerald-500",
-                      hint: "Bawaan: GPIO 23",
-                    },
+                    { key: "lamp_red", label: "Merah (pH Down)", dot: "bg-red-500", hint: "Bawaan: GPIO 13" },
+                    { key: "lamp_yellow", label: "Kuning (Nutrisi A)", dot: "bg-amber-400", hint: "Bawaan: GPIO 19" },
+                    { key: "lamp_green", label: "Hijau (Nutrisi B)", dot: "bg-emerald-500", hint: "Bawaan: GPIO 23" },
                   ] as const
                 ).map((item) => (
                   <div
                     key={item.key}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2 border border-slate-200/80"
+                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-3 py-2"
                   >
                     <div className="flex items-center gap-2.5">
                       <span className={`h-3 w-3 shrink-0 rounded-full ${item.dot} ring-2 ring-slate-200`} />
@@ -1018,141 +1191,110 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center justify-end gap-2.5">
               <button
                 type="button"
                 disabled={savingPins || testingLamps}
                 onClick={handleTestLamps}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-4 py-2.5 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-4 py-2 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
               >
-                {testingLamps ? "Mengetes..." : "Tes Urutan Lampu (M → K → H)"}
+                {testingLamps ? "Mengetes..." : "Tes Lampu (M → K → H)"}
               </button>
               <button
                 type="button"
                 disabled={savingPins || testingLamps}
                 onClick={handleSavePins}
-                className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
+                className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
               >
-                <Send className="h-4 w-4" />
+                <Send className="h-3.5 w-3.5" />
                 {savingPins ? "Menyimpan..." : "Simpan & Terapkan ke ESP32 #1"}
               </button>
             </div>
           </div>
-        </div>
-      )}
 
-      {/* ==================== SECTION 2: INSTALL FIRMWARE (.BIN) ==================== */}
-      {section === "flash" && (
-        <div className="space-y-6">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          {/* Card 2: Install Firmware (.bin) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-                  <Cpu className="h-5 w-5 text-teal-700" /> Installer Firmware ESP32 via Port COM
+                <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Download className="h-4 w-4 text-teal-700" /> Install Firmware ESP32 (.bin)
                 </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  Pilih Port COM, pilih ESP32 #1 atau #2, lalu klik Install. Jika port sedang terhubung di live monitor, sistem otomatis melepasnya dulu sebelum flashing.
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Pilih port USB, pilih ESP32 #1 atau #2, lalu klik Install. Port otomatis disambungkan kembali setelah selesai.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2 text-xs">
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
                 <ToolBadge label="esptool" ok={Boolean(status?.tools.esptool_available)} />
                 <ToolBadge label="arduino-cli" ok={Boolean(status?.tools.arduino_cli_available)} />
-                <ToolBadge label="PlatformIO" ok={Boolean(status?.tools.pio_available)} />
               </div>
             </div>
-          </div>
 
-          {/* Step 1: Select COM Port */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
-              <Usb className="h-4 w-4 text-teal-600" /> 1. Pilih Port COM / USB ESP32
-            </h3>
-            <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
               <select
                 value={selectedPort}
                 onChange={(e) => setSelectedPort(e.target.value)}
                 disabled={isRunning}
-                className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900"
+                className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900"
               >
                 {!status || status.ports.length === 0 ? (
-                  <option value="">Tidak ada port COM / USB terdeteksi</option>
+                  <option value="">Tidak ada port USB terdeteksi</option>
                 ) : (
                   status.ports.map((p) => (
                     <option key={p.device} value={p.device}>
-                      {p.device} — {p.description} {p.is_likely_esp32 ? "★ (ESP32/USB-UART)" : ""}
+                      {p.device} — {p.description} {p.is_likely_esp32 ? "★" : ""}
                     </option>
                   ))
                 )}
               </select>
-
               <button
                 onClick={handleProbe}
                 disabled={!selectedPort || isRunning || !status?.tools.esptool_available}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-4 py-2.5 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-3.5 py-2 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
               >
-                <Cpu className="h-4 w-4" /> Cek Chip ESP32
+                <Cpu className="h-3.5 w-3.5" /> Cek Chip
               </button>
-            </div>
-          </div>
-
-          {/* Step 2: Select Target Firmware */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-sm font-bold text-slate-800">2. Pilih Target Firmware</h3>
-              <div className="flex items-center gap-2 text-xs text-slate-600">
-                <span>Offset upload kustom:</span>
-                <select
-                  value={uploadOffset}
-                  onChange={(e) => setUploadOffset(e.target.value as "0x0" | "0x10000")}
-                  className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
-                >
-                  <option value="0x0">0x0 (Merged .bin)</option>
-                  <option value="0x10000">0x10000 (App .bin)</option>
-                </select>
-              </div>
+              <select
+                value={baud}
+                onChange={(e) => setBaud(Number(e.target.value) as 115200 | 460800)}
+                disabled={isRunning}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"
+              >
+                <option value={460800}>460800 bps</option>
+                <option value={115200}>115200 bps</option>
+              </select>
             </div>
 
-            <div className="mt-4 grid gap-4 md:grid-cols-2">
+            <div className="grid gap-3 md:grid-cols-2">
               {(status?.targets || []).map((t) => {
                 const active = selectedTarget === t.id;
                 return (
                   <div
                     key={t.id}
                     onClick={() => setSelectedTarget(t.id)}
-                    className={`cursor-pointer rounded-2xl border p-4 transition ${
+                    className={`cursor-pointer rounded-xl border p-4 transition ${
                       active
                         ? "border-teal-600 bg-teal-50/60 ring-2 ring-teal-200"
                         : "border-slate-200 bg-white hover:border-slate-300"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-bold text-slate-900">{t.name}</div>
-                        <div className="text-[11px] text-slate-500">{t.board}</div>
-                      </div>
+                      <div className="text-xs font-bold text-slate-900">{t.name}</div>
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                          t.binary
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-amber-100 text-amber-800"
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          t.binary ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
                         }`}
                       >
-                        {t.binary ? "BIN SIAP" : "BELUM ADA .BIN"}
+                        {t.binary ? "SIAP" : "KOSONG"}
                       </span>
                     </div>
-                    <p className="mt-2 text-xs text-slate-600">{t.description}</p>
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                      <div className="text-[11px] text-slate-500">
-                        {t.binary
-                          ? `${t.binary.filename} • ${Math.round(t.binary.size_bytes / 1024)} KB • offset ${t.binary.flash_offset}`
-                          : "Belum ada file .bin"}
-                      </div>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="truncate">{t.binary ? t.binary.filename : "Belum ada file .bin"}</span>
                       <label
                         onClick={(e) => e.stopPropagation()}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50"
                       >
-                        <Upload className="h-3.5 w-3.5 text-teal-700" />
-                        {uploading ? "Mengunggah..." : "Ganti .bin"}
+                        <Upload className="h-3 w-3 text-teal-700" />
+                        {uploading ? "..." : "Ganti .bin"}
                         <input
                           type="file"
                           accept=".bin"
@@ -1166,54 +1308,50 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 );
               })}
             </div>
-          </div>
 
-          {/* Step 3: Flash + Progress + Console */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <h3 className="text-sm font-bold text-slate-800">3. Jalankan Instalasi</h3>
+              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                <span>Offset upload kustom:</span>
                 <select
-                  value={baud}
-                  onChange={(e) => setBaud(Number(e.target.value) as 115200 | 460800)}
-                  disabled={isRunning}
-                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                  value={uploadOffset}
+                  onChange={(e) => setUploadOffset(e.target.value as "0x0" | "0x10000")}
+                  className="rounded-lg border border-slate-200 px-2 py-1 font-semibold"
                 >
-                  <option value={460800}>Baud 460800 (Cepat)</option>
-                  <option value={115200}>Baud 115200 (Stabil)</option>
+                  <option value="0x0">0x0 (Merged)</option>
+                  <option value="0x10000">0x10000 (App)</option>
                 </select>
               </div>
               <div className="flex gap-2">
                 {isRunning && (
                   <button
                     onClick={handleCancel}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-red-700"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700"
                   >
-                    <Square className="h-4 w-4" /> Batalkan
+                    <Square className="h-3.5 w-3.5" /> Batalkan
                   </button>
                 )}
                 <button
                   onClick={handleFlash}
                   disabled={!selectedPort || isRunning}
-                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-teal-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
                 >
                   <Download className="h-4 w-4" />
-                  {isRunning ? "Sedang Menginstall..." : "Install Firmware ke ESP32"}
+                  {isRunning ? "Menginstall..." : "Install Firmware ke ESP32"}
                 </button>
               </div>
             </div>
 
             {job && job.status !== "idle" && (
-              <div className="space-y-1.5">
+              <div className="space-y-2 border-t border-slate-100 pt-3">
                 <div className="flex items-center justify-between text-xs font-semibold">
                   <span className="flex items-center gap-1.5">
                     {job.status === "success" && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
                     {job.status === "error" && <XCircle className="h-4 w-4 text-red-600" />}
-                    Status: <span className="uppercase">{job.status} {job.port ? `(${job.port})` : ""}</span>
+                    Status: <span className="uppercase">{job.status}</span>
                   </span>
                   <span>{job.progress}%</span>
                 </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${
                       job.status === "error"
@@ -1226,32 +1364,21 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                   />
                 </div>
                 {job.error && <p className="text-xs font-medium text-red-700">{job.error}</p>}
-              </div>
-            )}
-
-            <div>
-              <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-600">
-                <Terminal className="h-3.5 w-3.5" /> Log Output Flasher
-              </div>
-              <div className="h-56 overflow-y-auto rounded-xl bg-slate-950 p-3.5 font-mono text-[11px] leading-relaxed text-emerald-300">
-                {!job || job.logs.length === 0 ? (
-                  <div className="text-slate-500">
-                    Siap. Pilih port COM dan klik &quot;Cek Chip ESP32&quot; atau &quot;Install Firmware ke ESP32&quot;.
-                  </div>
-                ) : (
-                  job.logs.map((line, i) => (
+                <div className="h-48 overflow-y-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+                  {job.logs.map((line, i) => (
                     <div key={i} className="whitespace-pre-wrap break-all">
                       {line}
                     </div>
-                  ))
-                )}
-                <div ref={logEndRef} />
+                  ))}
+                  <div ref={logEndRef} />
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       )}
-      {/* ==================== SECTION 3: TERMINAL RASPBERRY PI (TANPA PASSWORD SSH) ==================== */}
+
+      {/* ==================== TAB 3: TERMINAL RASPBERRY PI ==================== */}
       {section === "terminal" && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1260,7 +1387,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 <Terminal className="h-4 w-4 text-teal-700" /> Terminal Server ({termInfo?.user || "pi"}@{termInfo?.host || "smartgh"})
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Jalankan perintah langsung di Raspberry Pi tanpa SSH dan tanpa password tambahan (hanya aktif saat sudah login dashboard).
+                Jalankan perintah langsung di Raspberry Pi tanpa SSH dan tanpa password tambahan.
               </p>
             </div>
             <button
@@ -1272,21 +1399,19 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             </button>
           </div>
 
-          {/* Quick-action preset commands */}
           <div className="flex flex-wrap gap-1.5 text-[11px]">
             {(termInfo?.is_linux
               ? [
                   { label: "Status Service", cmd: "sudo systemctl status smart-greenhouse-backend --no-pager -l | head -n 20" },
-                  { label: "Log Backend (30 baris)", cmd: "sudo journalctl -u smart-greenhouse-backend -n 30 --no-pager" },
+                  { label: "Log Backend", cmd: "sudo journalctl -u smart-greenhouse-backend -n 30 --no-pager" },
                   { label: "Cek Port USB", cmd: "ls -la /dev/ttyUSB* /dev/ttyACM* 2>/dev/null || echo 'Tidak ada USB serial'" },
                   { label: "Suhu CPU & RAM", cmd: "vcgencmd measure_temp 2>/dev/null; free -h; df -h /" },
-                  { label: "Cek IP & Wi-Fi", cmd: "hostname -I; iwconfig 2>/dev/null | head -n 6" },
-                  { label: "Cek Git Commit", cmd: "git log --oneline -n 5" },
+                  { label: "Cek Wi-Fi", cmd: "nmcli dev status; hostname -I" },
                   { label: "Restart Backend", cmd: "sudo systemctl restart --no-block smart-greenhouse-backend && echo 'Restart dijadwalkan...'" },
                 ]
               : [
-                  { label: "Cek Git Commit", cmd: "git log --oneline -n 5" },
-                  { label: "Cek Status Git", cmd: "git status --short" },
+                  { label: "Git Log", cmd: "git log --oneline -n 5" },
+                  { label: "Git Status", cmd: "git status --short" },
                   { label: "Cek IP", cmd: "ipconfig" },
                 ]
             ).map((preset) => (
@@ -1302,11 +1427,10 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             ))}
           </div>
 
-          {/* Terminal console output */}
           <div className="h-80 overflow-y-auto rounded-xl bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
             {termEntries.length === 0 ? (
               <div className="text-slate-400">
-                Siap. Ketik perintah Linux di bawah (misal <code>ls -la</code>, <code>git status</code>, <code>htop</code>/<code>free -h</code>) atau klik tombol cepat di atas.
+                Siap. Ketik perintah Linux di bawah atau klik tombol cepat di atas.
               </div>
             ) : (
               termEntries.map((entry) => (
@@ -1334,7 +1458,6 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             <div ref={termEndRef} />
           </div>
 
-          {/* Command input line */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1350,7 +1473,7 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 type="text"
                 value={termCmd}
                 disabled={termRunning}
-                placeholder="Ketik perintah lalu tekan Enter (Panah Atas/Bawah untuk riwayat)..."
+                placeholder="Ketik perintah lalu tekan Enter..."
                 onChange={(e) => setTermCmd(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowUp" && termHistory.length > 0) {
@@ -1378,154 +1501,157 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               disabled={termRunning || !termCmd.trim()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:bg-slate-300"
             >
-              <Send className="h-3.5 w-3.5" /> {termRunning ? "Menjalankan..." : "Jalankan"}
+              <Send className="h-3.5 w-3.5" /> {termRunning ? "Jalan..." : "Jalankan"}
             </button>
           </form>
         </div>
       )}
 
-      {/* ==================== UPDATE SERVER DARI GITHUB (OTA TANPA SSH/LAYAR) ==================== */}
-      <div className="rounded-2xl border border-teal-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Download className="h-4 w-4 text-teal-700" /> Update Server dari GitHub (Tanpa Layar / SSH)
-            </h3>
-            <p className="mt-1 text-xs text-slate-500">
-              Menarik kode &amp; file firmware <code>.bin</code> terbaru dari GitHub, membangun ulang tampilan web, lalu merestart service Raspberry Pi otomatis. Data database tetap aman.
-            </p>
-            {sysUpdate?.version?.commit && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono font-bold text-slate-800">
-                  Versi aktif: {sysUpdate.version.commit} ({sysUpdate.version.branch || "main"})
-                </span>
-                {sysUpdate.version.subject && (
-                  <span className="text-slate-500">{sysUpdate.version.subject}</span>
+      {/* ==================== TAB 4: SISTEM, UPDATE GITHUB & RESET DB ==================== */}
+      {section === "system" && (
+        <div className="space-y-5">
+          {/* Card 1: Update Server dari GitHub */}
+          <div className="rounded-2xl border border-teal-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Download className="h-4 w-4 text-teal-700" /> Update Server dari GitHub (1-Klik Anti-502)
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Otomatis menarik kode &amp; firmware terbaru, memverifikasi syntax Python (auto-rollback bila rusak), membangun ulang web, dan merestart service secara halus.
+                </p>
+                {sysUpdate?.version?.commit && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono font-bold text-slate-800">
+                      Versi aktif: {sysUpdate.version.commit} ({sysUpdate.version.branch || "main"})
+                    </span>
+                    {sysUpdate.version.subject && (
+                      <span className="text-slate-500">{sysUpdate.version.subject}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={checkingUpdate || updateJob?.status === "running" || restartingWait}
+                  onClick={handleCheckUpdate}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+                  {checkingUpdate ? "Mengecek..." : "Cek Pembaruan"}
+                </button>
+                <button
+                  type="button"
+                  disabled={updateJob?.status === "running" || restartingWait}
+                  onClick={handleRunSystemUpdate}
+                  className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
+                >
+                  <Download className="h-4 w-4" />
+                  {restartingWait
+                    ? "Merestart Server..."
+                    : updateJob?.status === "running"
+                    ? "Mengupdate..."
+                    : "Update Server Sekarang"}
+                </button>
+              </div>
+            </div>
+
+            {sysUpdate?.last_check && sysUpdate.last_check.pending_commits.length > 0 && (
+              <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3 text-xs">
+                <div className="font-bold text-teal-900">
+                  Pembaruan tersedia ({sysUpdate.last_check.behind_count} commit):
+                </div>
+                <ul className="mt-1.5 space-y-0.5 font-mono text-[11px] text-teal-800">
+                  {sysUpdate.last_check.pending_commits.map((c, idx) => (
+                    <li key={idx}>• {c}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {updateJob && updateJob.status !== "idle" && (
+              <div className="space-y-2 border-t border-slate-100 pt-3">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span className="text-slate-800">
+                    {restartingWait
+                      ? "Merestart service Raspberry Pi... menunggu server siap lalu muat ulang otomatis."
+                      : updateJob.step || updateJob.status.toUpperCase()}
+                  </span>
+                  <span>{updateJob.progress}%</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      updateJob.status === "error"
+                        ? "bg-red-500"
+                        : updateJob.status === "success"
+                        ? "bg-emerald-500"
+                        : "bg-teal-600"
+                    }`}
+                    style={{ width: `${updateJob.progress}%` }}
+                  />
+                </div>
+                {updateJob.error && <p className="text-xs font-medium text-red-700">{updateJob.error}</p>}
+                {updateJob.logs.length > 0 && (
+                  <div className="max-h-48 overflow-y-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+                    {updateJob.logs.map((ln, idx) => (
+                      <div key={idx} className="whitespace-pre-wrap break-all">
+                        {ln}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={checkingUpdate || updateJob?.status === "running" || restartingWait}
-              onClick={handleCheckUpdate}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
-              {checkingUpdate ? "Mengecek..." : "Cek Pembaruan"}
-            </button>
-            <button
-              type="button"
-              disabled={updateJob?.status === "running" || restartingWait}
-              onClick={handleRunSystemUpdate}
-              className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
-            >
-              <Download className="h-4 w-4" />
-              {restartingWait
-                ? "Merestart Server..."
-                : updateJob?.status === "running"
-                ? "Sedang Mengupdate..."
-                : "Update Server Sekarang"}
-            </button>
-          </div>
-        </div>
-
-        {sysUpdate?.last_check && sysUpdate.last_check.pending_commits.length > 0 && (
-          <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3 text-xs">
-            <div className="font-bold text-teal-900">
-              Pembaruan tersedia di GitHub ({sysUpdate.last_check.behind_count} commit):
-            </div>
-            <ul className="mt-1.5 space-y-0.5 font-mono text-[11px] text-teal-800">
-              {sysUpdate.last_check.pending_commits.map((c, idx) => (
-                <li key={idx}>• {c}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {updateJob && updateJob.status !== "idle" && (
-          <div className="space-y-2 border-t border-slate-100 pt-3">
-            <div className="flex items-center justify-between text-xs font-semibold">
-              <span className="text-slate-800">
-                {restartingWait
-                  ? "Merestart service Raspberry Pi... halaman akan dimuat ulang otomatis."
-                  : updateJob.step || updateJob.status.toUpperCase()}
-              </span>
-              <span>{updateJob.progress}%</span>
-            </div>
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  updateJob.status === "error"
-                    ? "bg-red-500"
-                    : updateJob.status === "success"
-                    ? "bg-emerald-500"
-                    : "bg-teal-600"
-                }`}
-                style={{ width: `${updateJob.progress}%` }}
-              />
-            </div>
-            {updateJob.error && (
-              <p className="text-xs font-medium text-red-700">{updateJob.error}</p>
-            )}
-            {updateJob.logs.length > 0 && (
-              <div className="max-h-44 overflow-y-auto rounded-xl bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
-                {updateJob.logs.map((ln, idx) => (
-                  <div key={idx} className="whitespace-pre-wrap break-all">
-                    {ln}
-                  </div>
-                ))}
+          {/* Card 2: Bersihkan Semua Database */}
+          <div className="rounded-2xl border border-red-200 bg-red-50/60 p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-bold text-red-900">
+                  <Trash2 className="h-4 w-4 text-red-600" /> Bersihkan Semua Database
+                </h3>
+                <p className="mt-1 text-xs text-red-800/85">
+                  Menghapus riwayat sensor, listrik, log dosing, alarm, tanaman, dan siklus LCA. Pengaturan login &amp; mapping pin ESP32 tetap aman.
+                </p>
               </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* ==================== ZONA PEMELIHARAAN: BERSIHKAN DATABASE ==================== */}
-      <div className="rounded-2xl border border-red-200 bg-red-50/60 p-5 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h3 className="flex items-center gap-2 text-sm font-bold text-red-900">
-              <Trash2 className="h-4 w-4 text-red-600" /> Bersihkan Semua Database
-            </h3>
-            <p className="mt-1 text-xs text-red-800/85">
-              Menghapus seluruh riwayat sensor, listrik, log dosing, alarm, tanaman, catatan pengamatan, dan siklus LCA untuk memulai ulang dari bersih.
-            </p>
-          </div>
-          {!confirmClearDb ? (
-            <button
-              type="button"
-              disabled={clearingDb}
-              onClick={() => setConfirmClearDb(true)}
-              className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-red-700 disabled:opacity-50"
-            >
-              <Trash2 className="h-4 w-4" /> Bersihkan Semua DB
-            </button>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-red-900">Yakin hapus semua data?</span>
-              <button
-                type="button"
-                disabled={clearingDb}
-                onClick={handleClearAllDb}
-                className="rounded-xl bg-red-700 px-4 py-2 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-50"
-              >
-                {clearingDb ? "Membersihkan..." : "Ya, Hapus Semua"}
-              </button>
-              <button
-                type="button"
-                disabled={clearingDb}
-                onClick={() => setConfirmClearDb(false)}
-                className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Batal
-              </button>
+              {!confirmClearDb ? (
+                <button
+                  type="button"
+                  disabled={clearingDb}
+                  onClick={() => setConfirmClearDb(true)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-red-700 disabled:opacity-50"
+                >
+                  <Trash2 className="h-4 w-4" /> Bersihkan Semua DB
+                </button>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-red-900">Yakin hapus semua data?</span>
+                  <button
+                    type="button"
+                    disabled={clearingDb}
+                    onClick={handleClearAllDb}
+                    className="rounded-xl bg-red-700 px-4 py-2 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-50"
+                  >
+                    {clearingDb ? "Membersihkan..." : "Ya, Hapus Semua"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingDb}
+                    onClick={() => setConfirmClearDb(false)}
+                    className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -1533,11 +1659,11 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 function ToolBadge({ label, ok }: { label: string; ok: boolean }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-semibold ${
+      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
         ok ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-500"
       }`}
     >
-      {ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+      {ok ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
       {label}
     </span>
   );

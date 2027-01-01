@@ -210,3 +210,12 @@ class TerminalExecRequest(BaseModel):
     command: str = Field(..., min_length=1, max_length=2000)
     cwd: Optional[str] = Field(default=None, max_length=512)
     timeout_s: int = Field(default=30, ge=2, le=120)
+
+
+class PiWifiConnectRequest(BaseModel):
+    ssid: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(default="", max_length=128)
+
+
+class PiHotspotToggleRequest(BaseModel):
+    enabled: bool

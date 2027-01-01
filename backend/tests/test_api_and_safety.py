@@ -750,3 +750,9 @@ def test_hardware_dosing_ack_verification_usb_fallback_and_stuck_pump_expiry(tmp
         assert t_cd.json()["returncode"] == 0
         assert t_cd.json()["cwd"].endswith("backend")
 
+        # 10. Verify Raspberry Pi Wi-Fi & Auto-Hotspot status endpoint
+        w_st = client.get("/api/system/wifi/status")
+        assert w_st.status_code == 200
+        assert w_st.json()["hotspot_ssid"] == "SmartGreenhouse"
+        assert w_st.json()["hotspot_ip"] == "10.42.0.1"
+

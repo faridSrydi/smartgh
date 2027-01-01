@@ -10,6 +10,8 @@ import type {
   LcaDssSummary,
   LcaFactors,
   OperatorNoteRow,
+  PiWifiNetwork,
+  PiWifiStatusResponse,
   PlantProfile,
   ProfileHistoryRow,
   PzemHistoryRow,
@@ -114,6 +116,24 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getPiWifiStatus: () => request<PiWifiStatusResponse>("/api/system/wifi/status"),
+  scanPiWifi: () =>
+    request<{ networks: PiWifiNetwork[] }>("/api/system/wifi/scan", { method: "POST" }),
+  connectPiWifi: (ssid: string, password: string) =>
+    request<{ connected: boolean; ssid: string; status: PiWifiStatusResponse }>(
+      "/api/system/wifi/connect",
+      { method: "POST", body: JSON.stringify({ ssid, password }) }
+    ),
+  togglePiHotspot: (enabled: boolean) =>
+    request<{ hotspot_enabled: boolean; status: PiWifiStatusResponse }>(
+      "/api/system/wifi/hotspot",
+      { method: "POST", body: JSON.stringify({ enabled }) }
+    ),
+  forgetPiWifi: (name: string) =>
+    request<{ deleted: boolean; name: string; status: PiWifiStatusResponse }>(
+      `/api/system/wifi/saved/${encodeURIComponent(name)}`,
+      { method: "DELETE" }
+    ),
 
   getSnapshot: () => request<SystemSnapshot>("/api/snapshot"),
   getSensorHistory: (limit = 80) =>

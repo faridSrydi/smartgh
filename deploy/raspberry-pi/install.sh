@@ -77,6 +77,16 @@ sudo systemctl disable --now smart-greenhouse-bridge.service 2>/dev/null || true
 sudo systemctl daemon-reload
 sudo systemctl enable --now smart-greenhouse-backend.service
 
+# Pasang service Auto-Hotspot Fallback (otomatis memancarkan Wi-Fi 'SmartGreenhouse' bila tidak ada Wi-Fi)
+if [[ -f "$REPO_DIR/deploy/raspberry-pi/smartgh-wifi-fallback.service" ]]; then
+  chmod +x "$REPO_DIR/deploy/raspberry-pi/wifi-hotspot-fallback.sh"
+  sed -e "s|__REPO_DIR__|$REPO_DIR|g" \
+    "$REPO_DIR/deploy/raspberry-pi/smartgh-wifi-fallback.service" | \
+    sudo tee /etc/systemd/system/smartgh-wifi-fallback.service > /dev/null
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now smartgh-wifi-fallback.service || true
+fi
+
 echo "=== [6/8] Set hostname lokal (smartgh.local) & Autostart Chromium App/Kiosk Mode ==="
 sudo hostnamectl set-hostname smartgh || true
 AUTOSTART_DIR="/home/${RUN_USER}/.config/autostart"

@@ -487,3 +487,22 @@ export interface TerminalExecResponse {
   cwd: string;
   duration_ms: number;
 }
+
+export interface PiWifiNetwork {
+  ssid: string;
+  signal: number;
+  security: string;
+  in_use: boolean;
+}
+
+export interface PiWifiStatusResponse {
+  available: boolean;
+  mode: "wifi" | "hotspot" | "connecting" | "disconnected" | "unsupported";
+  current_ssid: string | null;
+  ip_address: string | null;
+  saved_networks: { name: string; active: boolean }[];
+  hotspot_ssid: string;
+  hotspot_pass: string;
+  hotspot_ip: string;
+  note: string;
+}

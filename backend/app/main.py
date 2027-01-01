@@ -55,6 +55,8 @@ from .schemas import (
     LoginRequest,
     ManualDoseRequest,
     OperatorNoteCreate,
+    PiHotspotToggleRequest,
+    PiWifiConnectRequest,
     PlantProfileCreate,
     PlantProfileUpdate,
     SafetySettingsUpdate,
@@ -66,6 +68,13 @@ from .serial_manager import SerialConnectionManager
 from .simulator import DummySimulator
 from .state import LiveState
 from .system_updater import SystemUpdateManager, get_terminal_info, run_terminal_command
+from .wifi_manager import (
+    connect_wifi,
+    forget_wifi,
+    get_wifi_status,
+    scan_wifi_networks,
+    toggle_hotspot,
+)
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -324,6 +333,37 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             cwd=req.cwd,
             timeout_s=req.timeout_s,
         )
+
+    # ---------- Raspberry Pi Wi-Fi & Auto-Hotspot Manager ----------
+    @app.get("/api/system/wifi/status")
+    async def system_wifi_status():
+        return await get_wifi_status()
+
+    @app.post("/api/system/wifi/scan")
+    async def system_wifi_scan():
+        networks = await scan_wifi_networks()
+        return {"networks": networks}
+
+    @app.post("/api/system/wifi/connect")
+    async def system_wifi_connect(req: PiWifiConnectRequest):
+        try:
+            return await connect_wifi(req.ssid, req.password)
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/system/wifi/hotspot")
+    async def system_wifi_hotspot(req: PiHotspotToggleRequest):
+        try:
+            return await toggle_hotspot(req.enabled)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.delete("/api/system/wifi/saved/{name}")
+    async def system_wifi_forget(name: str):
+        try:
+            return await forget_wifi(name)
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.post("/api/system/reset-db")
     def reset_database():

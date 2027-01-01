@@ -454,6 +454,30 @@ class SystemUpdateManager:
                     except Exception:
                         pass
 
+                # Pasang / perbarui service Auto-Hotspot Fallback SmartGreenhouse otomatis saat OTA update
+                fallback_svc = BASE_DIR / "deploy" / "raspberry-pi" / "smartgh-wifi-fallback.service"
+                fallback_sh = BASE_DIR / "deploy" / "raspberry-pi" / "wifi-hotspot-fallback.sh"
+                if fallback_svc.is_file() and fallback_sh.is_file():
+                    try:
+                        svc_content = fallback_svc.read_text(encoding="utf-8").replace("__REPO_DIR__", str(BASE_DIR))
+                        subprocess.run(["chmod", "+x", str(fallback_sh)], capture_output=True, timeout=5.0)
+                        subprocess.run(
+                            ["sudo", "-n", "tee", "/etc/systemd/system/smartgh-wifi-fallback.service"],
+                            input=svc_content,
+                            text=True,
+                            capture_output=True,
+                            timeout=5.0,
+                        )
+                        subprocess.run(["sudo", "-n", "systemctl", "daemon-reload"], capture_output=True, timeout=8.0)
+                        subprocess.run(
+                            ["sudo", "-n", "systemctl", "enable", "--now", "smartgh-wifi-fallback.service"],
+                            capture_output=True,
+                            timeout=10.0,
+                        )
+                        self._log("Service Auto-Hotspot Wi-Fi Fallback (SmartGreenhouse) aktif.")
+                    except Exception:
+                        pass
+
                 self.job["step"] = "Update selesai! Merestart service secara halus..."
                 self._log(
                     f"=== UPDATE BERHASIL KE COMMIT {new_short} — MERESTART SERVICE (--no-block) ==="

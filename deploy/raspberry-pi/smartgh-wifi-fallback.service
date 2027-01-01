@@ -1,0 +1,13 @@
+[Unit]
+Description=Smart Greenhouse Auto-Hotspot Wi-Fi Fallback (SmartGreenhouse AP)
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env bash __REPO_DIR__/deploy/raspberry-pi/wifi-hotspot-fallback.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
