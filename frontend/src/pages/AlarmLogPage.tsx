@@ -9,13 +9,14 @@ interface Props {
 }
 
 const SCENARIOS = [
-  { id: "normal", label: "Skenario 1: Normal", desc: "pH ~6.0, TDS ~710 ppm, Flow normal" },
-  { id: "ph_low", label: "Skenario 2: pH Rendah", desc: "pH ~5.15 (< 5.5) → Alarm, pH Down diblokir" },
-  { id: "ph_high", label: "pH Tinggi", desc: "pH ~7.15 (> 6.5) → Alarm pH tinggi" },
-  { id: "tds_low", label: "Skenario 3: TDS Rendah", desc: "TDS ~420 ppm (< 600) → Alarm TDS rendah" },
-  { id: "no_flow", label: "Skenario 4: Aliran Berhenti", desc: "Flow 0 L/m → Alarm & blokir interlock dosing" },
-  { id: "tds_divergence", label: "Selisih TDS 1 vs TDS 2", desc: "Selisih > 80 ppm → Alarm kalibrasi probe" },
-  { id: "pzem_offline", label: "PZEM Terputus", desc: "ESP32 #2 offline; ESP32 #1 tetap jalan" },
+  { id: "normal", label: "Normal", desc: "pH ~6.0, TDS ~710 ppm, aliran & daya normal" },
+  { id: "ph_low", label: "pH Rendah", desc: "pH ~5.15 → Alarm, pH Down diblokir" },
+  { id: "ph_high", label: "pH Tinggi", desc: "pH ~7.15 → Alarm pH tinggi" },
+  { id: "tds_low", label: "TDS Rendah", desc: "TDS ~420 ppm → Alarm & rekomendasi nutrisi" },
+  { id: "no_flow", label: "Aliran Berhenti", desc: "Flow 0 L/m → Alarm & blokir interlock dosing" },
+  { id: "tds_divergence", label: "Selisih TDS 1 vs 2", desc: "Selisih > 80 ppm → Alarm kalibrasi probe" },
+  { id: "high_power", label: "Beban Listrik Tinggi", desc: "Daya ~340 W → Alarm boros listrik & proyeksi GWP naik" },
+  { id: "pzem_offline", label: "PZEM Terputus", desc: "ESP32 #2 offline; ESP32 #1 tetap berjalan" },
 ];
 
 export function AlarmLogPage({ snapshot, onRefresh }: Props) {
@@ -56,10 +57,10 @@ export function AlarmLogPage({ snapshot, onRefresh }: Props) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-bold text-amber-900">
-              <FlaskConical className="h-4 w-4" /> Panel Uji Skenario Simulasi (Bab 10.2 & 15.5)
+              <FlaskConical className="h-4 w-4" /> Panel Uji Skenario Simulasi
             </h3>
             <p className="text-xs text-amber-800/90">
-              Pilih skenario untuk menguji alarm.
+              Pilih skenario untuk menguji alarm, pengaman dosing, dan peringatan beban listrik LCA.
             </p>
           </div>
           {snapshot.simulation_enabled && (

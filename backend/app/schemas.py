@@ -108,6 +108,7 @@ class SimulationControlRequest(BaseModel):
         "no_flow",
         "tds_divergence",
         "pzem_offline",
+        "high_power",
     ] = "normal"
 
 

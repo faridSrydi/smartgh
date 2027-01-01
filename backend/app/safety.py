@@ -303,5 +303,12 @@ def evaluate_telemetry_alarms(
     p = state.latest_pzem
     if p and not p.get("pzem_ok", True):
         _emit("PZEM_DISCONNECTED", "warning", "Komunikasi PZEM-004T pada ESP32 #2 terputus.", "esp32_2")
+    elif p and p.get("pzem_ok", True) and float(p.get("power_w") or 0.0) >= 250.0:
+        _emit(
+            "HIGH_POWER_LOAD",
+            "warning",
+            f"Beban listrik tinggi ({float(p['power_w']):.0f} W) — berisiko menaikkan emisi GWP & biaya energi LCA.",
+            "esp32_2",
+        )
 
     return created

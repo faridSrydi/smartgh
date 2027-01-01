@@ -427,7 +427,14 @@ def test_simulation_toggle_off_clears_dummy_banner_and_state(tmp_path: Path):
     app = create_app(db_path=tmp_path / "sim_off.db", start_mqtt=False)
     with TestClient(app) as client:
         assert client.post("/api/auth/login", json={"username": "admin", "password": "smartgh423"}).status_code == 200
-        # Turn simulation ON and inject simulated packets
+        # Turn simulation ON and inject simulated packets + verify high_power scenario & alarm
+        assert client.post("/api/simulation", json={"enabled": True, "scenario": "high_power"}).status_code == 200
+        app.state.mqtt.handle_message(
+            "water/esp32_2/pzem",
+            {"voltage_v": 221.0, "current_a": 1.65, "power_w": 340.0, "energy_kwh": 0.4, "frequency_hz": 50.0, "power_factor": 0.93, "pzem_ok": True, "is_simulation": True},
+        )
+        sim_alarms = client.get("/api/alarms").json()["items"]
+        assert any(a["code"] == "HIGH_POWER_LOAD" for a in sim_alarms)
         assert client.post("/api/simulation", json={"enabled": True, "scenario": "normal"}).status_code == 200
         app.state.mqtt.handle_message(
             "water/esp32_1/quality",

@@ -108,7 +108,12 @@ class DummySimulator:
                     pzem_ok = False
 
                 self._volume_l = round(self._volume_l + (flow / 60.0) * 3.0, 3)
-                power_w = round(84.0 + random.uniform(-3.0, 3.0), 1) if pzem_ok else 0.0
+                if not pzem_ok:
+                    power_w = 0.0
+                elif sc == "high_power":
+                    power_w = round(340.0 + random.uniform(-10.0, 10.0), 1)
+                else:
+                    power_w = round(84.0 + random.uniform(-3.0, 3.0), 1)
                 self._energy_kwh = round(self._energy_kwh + (power_w / 1000.0) * (3.0 / 3600.0), 4)
 
                 self._emit(
