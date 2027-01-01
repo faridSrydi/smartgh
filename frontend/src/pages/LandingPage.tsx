@@ -41,7 +41,15 @@ const judul = "text-2xl font-extrabold tracking-tight text-pine sm:text-3xl";
 
 export function LandingPage({ onLogin }: { onLogin: () => void }) {
   const [langkah, setLangkah] = useState(0);
+  const [ready3d, setReady3d] = useState(false);
   const IkonLangkah = ALUR[langkah].icon;
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (e.data && e.data.type === "alat3d:ready") setReady3d(true);
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, []);
   useEffect(() => {
     const io = new IntersectionObserver((daftar) => daftar.forEach((e) => {
       if (e.isIntersecting) { e.target.classList.add("tampil"); io.unobserve(e.target); }
@@ -90,9 +98,33 @@ export function LandingPage({ onLogin }: { onLogin: () => void }) {
               </button>
             </div>
           </div>
-          <div className="naik relative" style={{ animationDelay: ".25s" }}>
-            <div className="relative h-[420px] sm:h-[540px]">
-              <iframe src="/alat3d/index.html" title="Model 3D box alat" className="h-full w-full border-0" style={{ colorScheme: "normal" }} />
+          <div className="relative">
+            <div className="relative h-[420px] touch-none select-none sm:h-[540px]">
+              {/* Smooth loading shimmer until first WebGL frame is rendered */}
+              <div
+                aria-hidden={ready3d}
+                className={`pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 transition-opacity duration-500 ${
+                  ready3d ? "opacity-0" : "opacity-100"
+                }`}
+              >
+                <div className="relative flex h-24 w-24 items-center justify-center">
+                  <span className="absolute inset-0 animate-ping rounded-full bg-lime/15" />
+                  <span className="h-14 w-14 animate-spin rounded-full border-2 border-lime/25 border-t-lime" />
+                  <Sprout className="absolute h-6 w-6 text-lime" />
+                </div>
+                <span className="text-xs font-medium tracking-wide text-white/65">
+                  Menyiapkan model 3D...
+                </span>
+              </div>
+              <iframe
+                src="/alat3d/index.html"
+                title="Model 3D box alat"
+                onLoad={() => window.setTimeout(() => setReady3d(true), 1200)}
+                className={`h-full w-full touch-none border-0 transition-opacity duration-700 ${
+                  ready3d ? "opacity-100" : "opacity-0"
+                }`}
+                style={{ colorScheme: "normal" }}
+              />
             </div>
             <p className="relative text-center text-xs text-white/60">Geser model untuk memutarnya, tekan Mesin untuk melihat isinya</p>
           </div>

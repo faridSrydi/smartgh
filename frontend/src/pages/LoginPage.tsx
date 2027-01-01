@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Eye, EyeOff, Lock, Sprout, User } from "lucide-react";
 import { api } from "../api";
 
@@ -13,6 +13,15 @@ export function LoginPage({ onSuccess, onBack }: Props) {
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ready3d, setReady3d] = useState(false);
+
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (e.data && e.data.type === "alat3d:ready") setReady3d(true);
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,8 +46,28 @@ export function LoginPage({ onSuccess, onBack }: Props) {
           <span className="rounded-full bg-lime p-2 text-pine"><Sprout className="h-4 w-4" /></span>
           Smart Green House
         </div>
-        <div className="relative min-h-[320px] flex-1">
-          <iframe src="/alat3d/index.html" title="Model 3D box alat" className="absolute inset-0 h-full w-full border-0" style={{ colorScheme: "normal" }} />
+        <div className="relative min-h-[320px] flex-1 touch-none select-none">
+          <div
+            aria-hidden={ready3d}
+            className={`pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 transition-opacity duration-500 ${
+              ready3d ? "opacity-0" : "opacity-100"
+            }`}
+          >
+            <div className="relative flex h-20 w-20 items-center justify-center">
+              <span className="h-12 w-12 animate-spin rounded-full border-2 border-lime/25 border-t-lime" />
+              <Sprout className="absolute h-5 w-5 text-lime" />
+            </div>
+            <span className="text-xs font-medium text-white/65">Menyiapkan model 3D...</span>
+          </div>
+          <iframe
+            src="/alat3d/index.html"
+            title="Model 3D box alat"
+            onLoad={() => window.setTimeout(() => setReady3d(true), 1200)}
+            className={`absolute inset-0 h-full w-full touch-none border-0 transition-opacity duration-700 ${
+              ready3d ? "opacity-100" : "opacity-0"
+            }`}
+            style={{ colorScheme: "normal" }}
+          />
         </div>
         <p className="naik relative max-w-sm text-2xl font-bold leading-snug">Pantau air, nutrisi, dan listrik greenhouse dari satu tempat.</p>
       </aside>
