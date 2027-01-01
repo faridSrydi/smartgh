@@ -23,7 +23,6 @@ export function ElectricalPage({ snapshot }: { snapshot: SystemSnapshot }) {
   }, [snapshot.pzem?.timestamp]);
 
   const p = snapshot.pzem;
-  const sim = snapshot.simulation_enabled;
   const chartData = history.map((r) => ({
     time: formatTimeShort(r.timestamp),
     power: r.power_w ?? 0,
@@ -47,14 +46,7 @@ export function ElectricalPage({ snapshot }: { snapshot: SystemSnapshot }) {
             <Zap className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-sm font-bold text-slate-900">
-              {sim ? "ESP32 #2 — PZEM-004T V4.0 (Monitoring Listrik AC)" : "Monitor Listrik"}
-            </div>
-            {sim && (
-              <div className="text-xs text-slate-500">
-                Terisolasi dari kendali pompa dosing.
-              </div>
-            )}
+            <div className="text-sm font-bold text-slate-900">Monitor Listrik</div>
           </div>
         </div>
         <span

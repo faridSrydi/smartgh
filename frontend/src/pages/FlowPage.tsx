@@ -23,7 +23,6 @@ export function FlowPage({ snapshot }: { snapshot: SystemSnapshot }) {
   }, [snapshot.flow?.timestamp]);
 
   const f = snapshot.flow;
-  const sim = snapshot.simulation_enabled;
   const noFlow = f != null && (f.flow_l_min ?? 0) < snapshot.settings.min_flow_l_min;
 
   const chartData = history.map((r) => ({
@@ -36,14 +35,13 @@ export function FlowPage({ snapshot }: { snapshot: SystemSnapshot }) {
       <div className="grid gap-4 md:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold uppercase text-slate-500">
-            {sim ? "Debit Sirkulasi (YF-S201)" : "Debit Sirkulasi"}
+            Debit Sirkulasi
             <Waves className="h-4 w-4 text-teal-600" />
           </div>
           <div className="mt-2 text-3xl font-bold text-slate-900">
             {f?.flow_l_min != null ? f.flow_l_min.toFixed(2) : "—"}
             <span className="ml-1 text-base font-medium text-slate-500">L/menit</span>
           </div>
-          {sim && <div className="mt-1 text-xs text-slate-500">Pin ESP32 #1: GPIO14 (pull-up 3,3 V)</div>}
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -52,11 +50,6 @@ export function FlowPage({ snapshot }: { snapshot: SystemSnapshot }) {
             {f?.volume_l != null ? f.volume_l.toFixed(2) : "—"}
             <span className="ml-1 text-base font-medium text-slate-500">Liter</span>
           </div>
-          {sim && (
-            <div className="mt-1 text-xs text-slate-500">
-              Jalur sirkulasi utama (bukan pengukur volume dosis pompa)
-            </div>
-          )}
         </div>
 
         <div
@@ -64,9 +57,7 @@ export function FlowPage({ snapshot }: { snapshot: SystemSnapshot }) {
             noFlow ? "border-red-300 bg-red-50" : "border-emerald-200 bg-emerald-50"
           }`}
         >
-          <div className="text-xs font-semibold uppercase text-slate-600">
-            {sim ? "Status Interlock Aliran" : "Status Aliran"}
-          </div>
+          <div className="text-xs font-semibold uppercase text-slate-600">Status Aliran</div>
           <div className="mt-2 flex items-center gap-2 text-lg font-bold">
             {noFlow ? (
               <>

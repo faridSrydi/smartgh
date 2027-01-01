@@ -274,7 +274,7 @@ def evaluate_cycle_lca(
                 else pzem_daily_kwh
             )
             proj_energy_kwh = energy_kwh + blended_daily_kwh * remaining_days
-            method_label = "Regresi tren daya PZEM + laju harian siklus"
+            method_label = "Regresi tren daya listrik + laju harian siklus"
         else:
             proj_energy_kwh = energy_kwh * scale_ratio
             method_label = "Proyeksi linier laju harian siklus"
@@ -635,7 +635,7 @@ def generate_dss_recommendations(
                     "priority": "high",
                     "category": "Target LCA — Intensitas Energi",
                     "title": f"Intensitas energi ({active_eval['energy_intensity_kwh_per_kg']:.2f} kWh/kg) melebihi target ({targets['energy_target']:.2f})",
-                    "action": "Periksa daya aktif PZEM dan atur jeda pompa sirkulasi pada malam hari jika aman untuk sistem hidroponik.",
+                    "action": "Periksa beban daya listrik dan atur jeda pompa sirkulasi pada malam hari jika aman untuk sistem hidroponik.",
                     "impact": f"Menekan biaya energi (saat ini Rp {int(active_eval['energy_cost_idr_per_kg']):,}/kg).",
                 }
             )

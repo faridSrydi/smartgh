@@ -218,7 +218,7 @@ def evaluate_telemetry_alarms(
         if not q.get("tds_2_sensor_ok", True):
             _emit("TDS2_SENSOR_ERROR", "critical", "Sensor TDS 2 gagal dibaca.", "esp32_1")
         if not q.get("am2301_sensor_ok", True):
-            _emit("AM2301_SENSOR_ERROR", "warning", "Sensor suhu/kelembapan udara AM2301 gagal dibaca.", "esp32_1")
+            _emit("AM2301_SENSOR_ERROR", "warning", "Sensor suhu & kelembapan udara gagal dibaca.", "esp32_1")
 
         if profile:
             ph = q.get("ph")
@@ -291,18 +291,18 @@ def evaluate_telemetry_alarms(
     f = state.latest_flow
     if f:
         if not f.get("flow_sensor_ok", True):
-            _emit("FLOW_SENSOR_ERROR", "critical", "Flow sensor YF-S201 error.", "esp32_1")
+            _emit("FLOW_SENSOR_ERROR", "critical", "Sensor aliran air gagal dibaca.", "esp32_1")
         elif float(f.get("flow_l_min") or 0.0) < float(settings["min_flow_l_min"]):
             _emit(
                 "NO_FLOW",
                 "critical",
-                "Tidak ada aliran sirkulasi air terdeteksi (YF-S201). Dosing otomatis dinonaktifkan; periksa pompa sirkulasi & pipa.",
+                "Tidak ada aliran sirkulasi air terdeteksi. Dosing otomatis dinonaktifkan; periksa pompa sirkulasi & pipa.",
                 "esp32_1",
             )
 
     p = state.latest_pzem
     if p and not p.get("pzem_ok", True):
-        _emit("PZEM_DISCONNECTED", "warning", "Komunikasi PZEM-004T pada ESP32 #2 terputus.", "esp32_2")
+        _emit("PZEM_DISCONNECTED", "warning", "Koneksi sensor monitor listrik terputus.", "esp32_2")
     elif p and p.get("pzem_ok", True) and float(p.get("power_w") or 0.0) >= 250.0:
         _emit(
             "HIGH_POWER_LOAD",

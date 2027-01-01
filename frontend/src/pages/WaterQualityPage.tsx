@@ -44,17 +44,18 @@ export function WaterQualityPage({ snapshot }: Props) {
 
   const q = snapshot.quality;
   const profile = snapshot.active_profile;
-  const sim = snapshot.simulation_enabled;
   const tdsDiff =
     q?.tds_1_ppm != null && q?.tds_2_ppm != null ? Math.abs(q.tds_1_ppm - q.tds_2_ppm) : null;
 
   const cleanCalLabel = (row: CalibrationRow) => {
-    if (sim) return row.label;
     const map: Record<string, string> = {
       ph: "Sensor pH",
       tds_1: "Sensor TDS 1",
       tds_2: "Sensor TDS 2",
       flow_yfs201: "Sensor Aliran",
+      pump_nutrient_a: "Pompa Nutrisi A",
+      pump_nutrient_b: "Pompa Nutrisi B",
+      pump_ph_down: "Pompa pH Down",
     };
     return map[row.sensor_key] || row.label;
   };
@@ -83,9 +84,7 @@ export function WaterQualityPage({ snapshot }: Props) {
     <div className="space-y-6">
       <div className="grid gap-4 md:grid-cols-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-500">
-            {sim ? "pH Air (GPIO34)" : "pH Air"}
-          </div>
+          <div className="text-xs font-semibold uppercase text-slate-500">pH Air</div>
           <div className="mt-2 text-3xl font-bold text-slate-900">
             {q?.ph != null ? q.ph.toFixed(2) : "—"}
           </div>
@@ -95,9 +94,7 @@ export function WaterQualityPage({ snapshot }: Props) {
           </div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-500">
-            {sim ? "TDS 1 (GPIO35)" : "TDS 1"}
-          </div>
+          <div className="text-xs font-semibold uppercase text-slate-500">TDS 1</div>
           <div className="mt-2 text-3xl font-bold text-teal-700">
             {q?.tds_1_ppm != null ? `${q.tds_1_ppm.toFixed(0)} ppm` : "—"}
           </div>
@@ -106,9 +103,7 @@ export function WaterQualityPage({ snapshot }: Props) {
           </div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-500">
-            {sim ? "TDS 2 (GPIO32)" : "TDS 2"}
-          </div>
+          <div className="text-xs font-semibold uppercase text-slate-500">TDS 2</div>
           <div className="mt-2 text-3xl font-bold text-indigo-700">
             {q?.tds_2_ppm != null ? `${q.tds_2_ppm.toFixed(0)} ppm` : "—"}
           </div>
@@ -117,9 +112,7 @@ export function WaterQualityPage({ snapshot }: Props) {
           </div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-500">
-            {sim ? "AM2301 (Udara)" : "Udara"}
-          </div>
+          <div className="text-xs font-semibold uppercase text-slate-500">Udara</div>
           <div className="mt-2 text-2xl font-bold text-slate-900">
             {q?.air_temp_c != null ? `${q.air_temp_c.toFixed(1)} °C` : "—"} /{" "}
             {q?.air_humidity_rh != null ? `${q.air_humidity_rh.toFixed(0)}%` : "—"}

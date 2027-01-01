@@ -119,10 +119,8 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
 
   const currentMode = snapshot.active_profile?.dosing_mode || "monitoring_only";
   const bypassActive = Boolean(snapshot.settings.bypass_all_interlocks);
-  const sim = snapshot.simulation_enabled;
 
   const cleanCheckLabel = (key: string, fallback: string) => {
-    if (sim) return fallback;
     const map: Record<string, string> = {
       esp32_1_online: "Perangkat Online",
       sensor_fresh: "Data Sensor Aktif",
@@ -374,7 +372,6 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
                     <h4 className="flex items-center gap-1.5 text-base font-bold text-slate-900">
                       <Droplet className="h-4 w-4 text-teal-600" /> {pump.label}
                     </h4>
-                    {sim && <div className="text-xs text-slate-500">{pump.gpio}</div>}
                   </div>
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase ${
@@ -399,9 +396,7 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
 
                 <div className="mt-4">
                   <label className="block text-xs font-semibold text-slate-600">
-                    {sim
-                      ? `Durasi Aktivasi Pompa (ms) — min 300 ms, maks ${snapshot.settings.max_duration_ms} ms`
-                      : "Durasi (ms)"}
+                    Durasi (ms)
                   </label>
                   <div className="mt-1.5 flex items-center gap-2">
                     <input
@@ -456,7 +451,7 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
             ) : (
               <ShieldAlert className="h-4 w-4 text-amber-600" />
             )}
-            {sim ? "Status Interlock Keselamatan (Bab 8)" : "Keamanan Dosing"}
+            Keamanan Dosing
           </h3>
           <button
             type="button"

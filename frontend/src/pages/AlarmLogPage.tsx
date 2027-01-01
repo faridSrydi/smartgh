@@ -16,7 +16,7 @@ const SCENARIOS = [
   { id: "no_flow", label: "Aliran Berhenti", desc: "Flow 0 L/m → Alarm & blokir interlock dosing" },
   { id: "tds_divergence", label: "Selisih TDS 1 vs 2", desc: "Selisih > 80 ppm → Alarm kalibrasi probe" },
   { id: "high_power", label: "Beban Listrik Tinggi", desc: "Daya ~340 W → Alarm boros listrik & proyeksi GWP naik" },
-  { id: "pzem_offline", label: "PZEM Terputus", desc: "ESP32 #2 offline; ESP32 #1 tetap berjalan" },
+  { id: "pzem_offline", label: "Monitor Listrik Terputus", desc: "Sensor listrik offline; kontrol air tetap berjalan" },
 ];
 
 export function AlarmLogPage({ snapshot, onRefresh }: Props) {
