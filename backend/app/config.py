@@ -34,8 +34,8 @@ VALID_STAGES = ("semai", "adaptasi", "vegetatif", "pembesaran")
 
 # Relay & dosing safety defaults (Bab 5.5 & Bab 8)
 MIN_RELAY_DURATION_MS = 300       # Below ~300 ms relay timing is inaccurate
-DEFAULT_MAX_DURATION_MS = 10000   # Max single dose duration (10s)
-ABSOLUTE_MAX_DURATION_MS = 15000  # Hard ceiling (15s)
+DEFAULT_MAX_DURATION_MS = 10000   # Max single dose duration default (10s)
+ABSOLUTE_MAX_DURATION_MS = 60000  # Hard ceiling (60s, matches ESP32 #1 v1.4.7 MAX_LOCAL_DURATION_MS)
 DEFAULT_MAX_RELAY_PER_HOUR = 12   # Protect mechanical relay contacts
 DEFAULT_MAX_DAILY_VOLUME_ML = 150.0
 DEFAULT_COOLDOWN_S = 60           # Wait for mixing between doses

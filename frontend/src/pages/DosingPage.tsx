@@ -37,11 +37,18 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
   const [busy, setBusy] = useState(false);
   const [autoNutMs, setAutoNutMs] = useState<number>(snapshot.settings.auto_nutrient_dose_ms || 1500);
   const [autoPhMs, setAutoPhMs] = useState<number>(snapshot.settings.auto_ph_dose_ms || 1000);
+  const [maxDurSec, setMaxDurSec] = useState<number>(
+    Math.round((snapshot.settings.max_duration_ms || 10000) / 100) / 10
+  );
 
   useEffect(() => {
     setAutoNutMs(snapshot.settings.auto_nutrient_dose_ms || 1500);
     setAutoPhMs(snapshot.settings.auto_ph_dose_ms || 1000);
   }, [snapshot.settings.auto_nutrient_dose_ms, snapshot.settings.auto_ph_dose_ms]);
+
+  useEffect(() => {
+    setMaxDurSec(Math.round((snapshot.settings.max_duration_ms || 10000) / 100) / 10);
+  }, [snapshot.settings.max_duration_ms]);
 
   const loadData = async () => {
     const [l, c] = await Promise.all([api.getDosingLogs(40), api.listCalibrations()]);
@@ -200,6 +207,39 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
       setBusy(false);
     }
   };
+
+  const handleSaveMaxDuration = async (overrideSec?: number) => {
+    const targetSec = overrideSec ?? maxDurSec;
+    const ms = Math.round(Number(targetSec) * 1000);
+    if (!Number.isFinite(ms) || ms < 300 || ms > 60000) {
+      setFeedback({
+        type: "err",
+        text: "Batas maksimal durasi harus antara 0,3 sampai 60 detik (300–60.000 ms).",
+      });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.updateSettings({ max_duration_ms: ms });
+      setMaxDurSec(Math.round(ms / 100) / 10);
+      setFeedback({
+        type: "ok",
+        text: `Batas maksimal durasi pompa diubah ke ${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)} detik (${ms.toLocaleString("id-ID")} ms).`,
+      });
+      onRefresh();
+    } catch (e) {
+      setFeedback({ type: "err", text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const maxDurMs = snapshot.settings.max_duration_ms || 10000;
+  const maxDurLabel = `${(maxDurMs / 1000).toFixed(maxDurMs % 1000 === 0 ? 0 : 1)} dtk`;
+  const quickPresets = [500, 1000, 3000, 5000, 10000, 20000, 30000, 60000].filter(
+    (ms) => ms <= maxDurMs
+  );
 
   const rec = snapshot.dosing_recommendation;
 
@@ -395,14 +435,17 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
                 )}
 
                 <div className="mt-4">
-                  <label className="block text-xs font-semibold text-slate-600">
-                    Durasi (ms)
-                  </label>
+                  <div className="flex items-center justify-between text-xs">
+                    <label className="font-semibold text-slate-600">Durasi (ms)</label>
+                    <span className="text-[11px] font-medium text-slate-400">
+                      Maks {maxDurLabel}
+                    </span>
+                  </div>
                   <div className="mt-1.5 flex items-center gap-2">
                     <input
                       type="number"
                       min={300}
-                      max={snapshot.settings.max_duration_ms}
+                      max={maxDurMs}
                       step={100}
                       value={durMs}
                       onChange={(e) =>
@@ -415,11 +458,15 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
                     </span>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {[500, 1000, 2000, 3000].map((ms) => (
+                    {quickPresets.map((ms) => (
                       <button
                         key={ms}
                         onClick={() => setDurations({ ...durations, [pump.pump_id]: ms })}
-                        className="rounded-lg border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                        className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+                          durMs === ms
+                            ? "border-teal-600 bg-teal-50 text-teal-800"
+                            : "border-slate-200 text-slate-600 hover:bg-slate-100"
+                        }`}
                       >
                         {ms / 1000} dtk
                       </button>
@@ -497,6 +544,60 @@ export function DosingPage({ snapshot, onRefresh }: Props) {
               <span>{cleanCheckLabel(chk.key, chk.label)}</span>
             </div>
           ))}
+        </div>
+
+        {/* Max Dosing Duration Setting */}
+        <div className="mt-4 border-t border-slate-200/80 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-slate-800">
+                Batas Maksimal Durasi Pompa
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Atur batas lama putaran per aktivasi (0,3 – 60 detik). Saat ini:{" "}
+                <strong className="text-slate-700">{maxDurLabel}</strong> (
+                {maxDurMs.toLocaleString("id-ID")} ms).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {[5, 10, 20, 30, 60].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleSaveMaxDuration(sec)}
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                    maxDurMs === sec * 1000
+                      ? "border-teal-600 bg-teal-600 text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {sec} dtk
+                </button>
+              ))}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0.3}
+                  max={60}
+                  step={1}
+                  value={maxDurSec}
+                  onChange={(e) => setMaxDurSec(Number(e.target.value))}
+                  aria-label="Batas maksimal durasi (detik)"
+                  className="w-20 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                />
+                <span className="text-xs text-slate-500">dtk</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleSaveMaxDuration()}
+                  className="rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  Simpan
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 

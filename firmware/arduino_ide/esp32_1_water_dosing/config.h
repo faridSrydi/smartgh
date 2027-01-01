@@ -3,7 +3,7 @@
 
 // ================= NODE IDENTITY =================
 #define NODE_ID "esp32_1"
-#define FIRMWARE_VERSION "1.4.6-ino"
+#define FIRMWARE_VERSION "1.4.7-ino"
 
 // ================= MODE KONEKSI =================
 // TRANSPORT_USB  : Kabel data USB ke Raspberry Pi 5 / Laptop (default)
@@ -64,7 +64,7 @@ static const uint16_t MQTT_PORT = 1883;
 
 // ================= PENGAMAN LOKAL =================
 #define MIN_RELAY_DURATION_MS     300UL
-#define MAX_LOCAL_DURATION_MS     10000UL
+#define MAX_LOCAL_DURATION_MS     60000UL
 #define MAX_ACTIVATIONS_PER_HOUR  12
 #define REQUIRE_FLOW_INTERLOCK    true
 #define MIN_FLOW_L_MIN            0.2f

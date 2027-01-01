@@ -304,7 +304,24 @@ def test_dosing_safety_interlocks_and_ph_down_guard(tmp_path: Path):
         )
         assert r_motor_test.status_code == 200
         assert r_motor_test.json()["accepted"] is True
-        client.put("/api/settings", json={"bypass_all_interlocks": False})
+
+        # 6c. Configurable max_duration_ms up to 60s (60000 ms) enforced cleanly
+        r_max_set = client.put("/api/settings", json={"max_duration_ms": 30000})
+        assert r_max_set.status_code == 200
+        assert r_max_set.json()["max_duration_ms"] == 30000
+        r_over_max = client.post(
+            "/api/dosing/manual",
+            json={"pump_id": "nutrient_a", "duration_ms": 35000},
+        )
+        assert r_over_max.status_code == 400
+        r_within_max = client.post(
+            "/api/dosing/manual",
+            json={"pump_id": "nutrient_a", "duration_ms": 25000},
+        )
+        assert r_within_max.status_code == 200
+        assert client.put("/api/settings", json={"max_duration_ms": 60000}).status_code == 200
+        assert client.put("/api/settings", json={"max_duration_ms": 65000}).status_code == 422
+        client.put("/api/settings", json={"bypass_all_interlocks": False, "max_duration_ms": 10000})
 
         # 7. Emergency STOP ALL always works
         r7 = client.post("/api/dosing/stop-all")

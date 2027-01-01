@@ -229,7 +229,10 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
         if "Local hourly relay limit reached" in msg:
             return "Ditolak oleh ESP32 #1: batas aktivasi pompa per jam telah tercapai."
         if "Duration out of local relay bounds" in msg:
-            return "Ditolak oleh ESP32 #1: durasi pompa di luar batas aman perangkat (300–10000 ms)."
+            return (
+                "Ditolak oleh ESP32 #1: durasi pompa di luar batas perangkat "
+                "(untuk durasi > 10 detik, silakan install firmware ESP32 #1 v1.4.7+ di menu Perangkat)."
+            )
         return f"Ditolak oleh ESP32 #1: {msg or 'Perintah tidak dapat dijalankan.'}"
 
     def _dispatch_and_confirm_dose(cmd_payload: Dict[str, Any], bypass: bool) -> Dict[str, Any]:

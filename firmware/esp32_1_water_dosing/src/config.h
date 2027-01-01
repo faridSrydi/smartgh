@@ -3,7 +3,7 @@
 
 // ================= NODE IDENTITY =================
 #define NODE_ID "esp32_1"
-#define FIRMWARE_VERSION "1.4.6"
+#define FIRMWARE_VERSION "1.4.7"
 
 // ================= TRANSPORT MODE =================
 // TRANSPORT_USB  : Kabel data USB ke Raspberry Pi 5 (default)
@@ -65,7 +65,7 @@ static const uint16_t MQTT_PORT = 1883;
 
 // ================= PENGAMAN LOKAL (Bab 8) =================
 #define MIN_RELAY_DURATION_MS     300UL    // Durasi < 300ms tidak akurat utk relay mekanis
-#define MAX_LOCAL_DURATION_MS     10000UL  // Timeout keras lokal (10 detik)
+#define MAX_LOCAL_DURATION_MS     60000UL  // Timeout keras lokal (60 detik; batas praktis diatur dari dashboard)
 #define MAX_ACTIVATIONS_PER_HOUR  12       // Lindungi umur kontak relay
 #define REQUIRE_FLOW_INTERLOCK    true     // Tolak dosing jika aliran < ambang
 #define MIN_FLOW_L_MIN            0.2f
