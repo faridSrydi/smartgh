@@ -251,7 +251,7 @@ export function LcaDssPage({ snapshot }: { snapshot: SystemSnapshot }) {
   if (!data.active_cycle) {
     return (
       <div className="space-y-6 min-w-0 max-w-full">
-        <div className="rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-800 via-teal-800 to-teal-900 p-5 text-white shadow-sm">
+        <div className="rounded-2xl border border-pine bg-pine p-5 text-white shadow-sm">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold">
             <Leaf className="h-3.5 w-3.5" /> Analisis LCA &amp; DSS
           </div>
@@ -346,7 +346,7 @@ export function LcaDssPage({ snapshot }: { snapshot: SystemSnapshot }) {
   return (
     <div className="space-y-5 min-w-0 max-w-full">
       {/* Header Banner */}
-      <div className="rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-800 via-teal-800 to-teal-900 p-5 text-white shadow-sm">
+      <div className="rounded-2xl border border-pine bg-pine p-5 text-white shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 max-w-2xl">
             <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold">

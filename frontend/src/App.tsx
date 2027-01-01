@@ -19,6 +19,7 @@ import { DosingPage } from "./pages/DosingPage";
 import { ElectricalPage } from "./pages/ElectricalPage";
 import { FirmwarePage } from "./pages/FirmwarePage";
 import { FlowPage } from "./pages/FlowPage";
+import { LandingPage } from "./pages/LandingPage";
 import { LcaDssPage } from "./pages/LcaDssPage";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
@@ -43,6 +44,7 @@ const MOBILE_PRIMARY_IDS = ["overview", "water", "dosing", "firmware"];
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [showLogin, setShowLogin] = useState(false);
   const [tab, setTab] = useState("overview");
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
   const [more, setMore] = useState(false);
@@ -126,11 +128,16 @@ export default function App() {
   }, [authenticated, refresh]);
 
   const handleLogout = async () => {
+    setShowLogin(false);
     await api.logout();
     setAuthenticated(false);
     setSnapshot(null);
     setTab("overview");
   };
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [tab]);
 
   if (!authChecked) {
     return (
@@ -141,8 +148,12 @@ export default function App() {
   }
 
   if (!authenticated) {
+    if (!showLogin) {
+      return <LandingPage onLogin={() => { setShowLogin(true); window.scrollTo(0, 0); }} />;
+    }
     return (
       <LoginPage
+        onBack={() => setShowLogin(false)}
         onSuccess={() => {
           setAuthenticated(true);
         }}
@@ -312,7 +323,7 @@ export default function App() {
           ) : (
             <div key={`${tab}-${snapshot.simulation_enabled ? "sim" : "prod"}`} className="page">
               <div className="mb-5">
-                <h1 className="text-xl font-bold text-slate-900">{activeNav?.label}</h1>
+                <h1 className="text-2xl font-extrabold tracking-tight text-pine">{activeNav?.label}</h1>
                 {activeNav?.subtitle && (
                   <p className="mt-0.5 text-xs text-slate-500">{activeNav.subtitle}</p>
                 )}

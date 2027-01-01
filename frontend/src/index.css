@@ -24,4 +24,17 @@ main .rounded-xl { border-radius:14px }
 main table th { font-size:12px; font-weight:600; color:#64706b }
 main tbody tr:hover { background:#f6f8f7 }
 main input, main select, main textarea { border-radius:12px }
+.naik { animation:naik .8s var(--ease) both; }
+@keyframes naik { from { opacity:0; translate:0 24px } }
+.muncul { opacity:0; translate:0 28px; transition:opacity .7s var(--ease), translate .7s var(--ease); }
+.muncul.tampil { opacity:1; translate:0 0; }
+@media (prefers-reduced-motion:reduce) { .muncul { opacity:1; translate:none } }
 .fill { transition:left .6s var(--ease) }
+/* dashboard: kartu muncul bergantian seperti landing */
+.page > div:last-child > * { animation:naik .6s var(--ease) backwards }
+.page > div:last-child > :nth-child(2) { animation-delay:.08s }
+.page > div:last-child > :nth-child(3) { animation-delay:.16s }
+.page > div:last-child > :nth-child(n+4) { animation-delay:.24s }
+main :is(h2,h3).text-slate-900 { color:#0f2a22 }
+main .rounded-2xl.border:hover { border-color:rgb(22 163 74/.35); box-shadow:0 10px 24px -18px rgb(15 42 34/.35) }
+main button.rounded-lg { border-radius:999px }

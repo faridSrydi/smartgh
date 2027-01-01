@@ -4,9 +4,10 @@ import { api } from "../api";
 
 interface Props {
   onSuccess: (username: string) => void;
+  onBack: () => void;
 }
 
-export function LoginPage({ onSuccess }: Props) {
+export function LoginPage({ onSuccess, onBack }: Props) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
@@ -28,18 +29,27 @@ export function LoginPage({ onSuccess }: Props) {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10">
-      <div className="w-full max-w-sm overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl">
-        {/* Top brand header matching app pine/lime theme */}
-        <div className="bg-pine px-6 py-7 text-center text-white">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-lime text-pine shadow-sm">
-            <Sprout className="h-6 w-6" />
-          </div>
-          <h1 className="mt-3 text-xl font-bold tracking-tight">Smart Greenhouse</h1>
-          <p className="mt-1 text-xs text-white/70">Masuk untuk mengakses dashboard</p>
+    <div className="grid min-h-screen bg-white lg:grid-cols-2">
+      <aside className="relative hidden flex-col overflow-hidden bg-pine p-10 text-white lg:flex">
+        <span aria-hidden className="absolute -bottom-28 -right-28 h-80 w-80 rounded-full border border-lime/25" />
+        <span aria-hidden className="absolute -bottom-14 -right-14 h-52 w-52 rounded-full border border-lime/25" />
+        <div className="naik flex items-center gap-2 font-bold">
+          <span className="rounded-full bg-lime p-2 text-pine"><Sprout className="h-4 w-4" /></span>
+          Smart Green House
         </div>
+        <div className="relative min-h-[320px] flex-1">
+          <iframe src="/alat3d/index.html" title="Model 3D box alat" className="absolute inset-0 h-full w-full border-0" style={{ colorScheme: "normal" }} />
+        </div>
+        <p className="naik relative max-w-sm text-2xl font-bold leading-snug">Pantau air, nutrisi, dan listrik greenhouse dari satu tempat.</p>
+      </aside>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-6">
+      <main className="flex flex-col justify-center px-6 py-10">
+        <div className="naik mx-auto w-full max-w-sm" style={{ animationDelay: ".15s" }}>
+          <span className="inline-block rounded-2xl rounded-tr-none bg-lime p-3 text-pine"><Sprout className="h-6 w-6" /></span>
+          <h1 className="mt-5 text-3xl font-extrabold tracking-tight text-pine">Selamat datang</h1>
+          <p className="mb-6 mt-1 text-sm text-slate-500">Masuk ke dashboard Smart Green House</p>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
               {error}
@@ -60,7 +70,7 @@ export function LoginPage({ onSuccess }: Props) {
                 placeholder="Masukkan username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3.5 text-sm text-slate-900 outline-none transition focus:border-teal-600 focus:bg-white focus:ring-2 focus:ring-teal-100"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-10 pr-3.5 text-sm text-slate-900 outline-none transition focus:border-teal-600 focus:bg-white focus:ring-2 focus:ring-teal-100"
               />
             </div>
           </div>
@@ -78,7 +88,7 @@ export function LoginPage({ onSuccess }: Props) {
                 placeholder="Masukkan password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-10 text-sm text-slate-900 outline-none transition focus:border-teal-600 focus:bg-white focus:ring-2 focus:ring-teal-100"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-10 pr-10 text-sm text-slate-900 outline-none transition focus:border-teal-600 focus:bg-white focus:ring-2 focus:ring-teal-100"
               />
               <button
                 type="button"
@@ -95,12 +105,16 @@ export function LoginPage({ onSuccess }: Props) {
           <button
             type="submit"
             disabled={busy}
-            className="mt-2 w-full rounded-xl bg-pine py-2.5 text-sm font-semibold text-white shadow-sm transition hover:opacity-95 active:scale-[0.99] disabled:opacity-50"
+            className="mt-2 w-full rounded-xl bg-pine py-3 text-sm font-semibold text-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg active:scale-[0.99] disabled:opacity-50"
           >
             {busy ? "Memeriksa..." : "Masuk"}
           </button>
+          <button type="button" onClick={onBack} className="w-full text-xs font-semibold text-slate-500 hover:text-pine">
+            Kembali ke beranda
+          </button>
         </form>
-      </div>
+        </div>
+      </main>
     </div>
   );
 }

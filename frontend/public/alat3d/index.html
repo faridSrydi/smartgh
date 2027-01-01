@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="id" style="color-scheme:normal">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Model 3D alat</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+canvas{display:block;animation:hadir 1.2s ease both;touch-action:pan-y}
+@keyframes hadir{from{opacity:0;transform:scale(.92)}}
+#kontrol{position:fixed;z-index:2;left:0;right:0;bottom:8px;display:flex;justify-content:center;gap:10px}
+#kontrol button{border:1px solid #c8ee5a;border-radius:99px;padding:9px 18px;background:#0f2a22;color:#c8ee5a;font:600 13px system-ui,sans-serif;cursor:pointer;transition:.25s}
+#kontrol button:hover{transform:translateY(-2px)}
+#kontrol button[aria-pressed=true]{background:#c8ee5a;color:#0f2a22}
+#label{position:fixed;z-index:1;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;transition:opacity .5s}
+#label.tampil{opacity:1}
+#label text{fill:#0f2a22;font:600 11px system-ui,sans-serif}
+#label rect,#label circle{fill:#c8ee5a}
+#label path{fill:none;stroke:#c8ee5a;stroke-width:1.5}
+</style>
+</head>
+<body>
+<svg id="label" aria-hidden="true"></svg>
+<div id="kontrol">
+  <button id="otomatis" aria-pressed="false">Putar otomatis</button>
+  <button id="mesin" aria-pressed="false">Mesin</button>
+</div>
+<!-- elemen yang dibutuhkan model-box.js, disembunyikan -->
+<div hidden>
+  <button id="pintu"></button>
+  <button id="putar"></button><button id="ukuran"></button><button id="menu"></button><div id="lainnya"></div>
+  <select id="fokus"><option value="0,1,-2,75,0,1.5708"></option></select>
+  <select id="tampilan"><option value="0.5,1.4"></option></select>
+  <button id="daya"></button><button id="dalam"></button>
+</div>
+<script src="three.min.js"></script>
+<script>const sim={aktif:false}, INFO={}, hantu=null, wiringAktif=null; function tutupKartu(){} function redupkan(){} function hentikanDosis(){}</script>
+<script src="model-box.js"></script>
+<script src="optimasi.js"></script>
+<script>
+// Scroll halaman tidak boleh berubah jadi zoom model
+addEventListener('wheel', e => e.stopPropagation(), {capture:true, passive:true});
+const rim = new THREE.DirectionalLight(0xc8ee5a, 0.45); rim.position.set(-40, 30, -50); scene.add(rim);  // garis tepi agar kontras
+dim.visible = false;               // sembunyikan garis ukuran
+auto = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const tOtomatis = document.getElementById('otomatis'), tMesin = document.getElementById('mesin');
+const svg = document.getElementById('label');
+const aturPutar = v => { auto = v; tujuan = null; tOtomatis.setAttribute('aria-pressed', v); };
+aturPutar(auto);
+
+// Label komponen di dalam box: nama, garis, dan panah
+const buat = (tag, induk) => induk.appendChild(document.createElementNS('http://www.w3.org/2000/svg', tag));
+box.updateMatrixWorld(true);
+const labelKomponen = [['esp1','ESP32 #1'],['esp2','ESP32 #2'],['pzem','PZEM-004T'],['pi','Raspberry Pi 5'],['mosfet2','MOSFET pompa'],['driver','Driver lampu'],['adaptor12','Adaptor 12 V'],['soket','Stopkontak']].map(([id,nama]) => {
+  const kotak = new THREE.Box3();
+  box.traverse(o => { if (o.isMesh && o.userData.k === id) kotak.expandByObject(o); });
+  if (kotak.isEmpty()) return null;
+  const g = buat('g', svg), garis = buat('path', g), titik = buat('circle', g), latar = buat('rect', g), teks = buat('text', g);
+  teks.textContent = nama; titik.setAttribute('r', 3);
+  latar.setAttribute('rx', 10); latar.setAttribute('height', 20);
+  return {pusat: kotak.getCenter(new THREE.Vector3()), garis, titik, latar, teks};
+}).filter(Boolean);
+
+function gambarLabel(){
+  const p = labelKomponen.map(l => { const v = l.pusat.clone().project(camera); return {l, x:(v.x+1)/2*innerWidth, y:(1-v.y)/2*innerHeight}; }).sort((a,b) => a.x - b.x);
+  const separuh = Math.ceil(p.length/2);
+  [p.slice(0,separuh), p.slice(separuh)].forEach((sisi, kanan) => {
+    sisi.sort((a,b) => a.y - b.y).forEach(({l,x,y}, i) => {
+      const ly = innerHeight*(0.14 + 0.68*i/Math.max(1, sisi.length-1));
+      const w = l.teks.getComputedTextLength() + 16, lx = kanan ? innerWidth - w - 4 : 4;
+      const ax = kanan ? lx : lx + w, arah = kanan ? -1 : 1;
+      l.latar.setAttribute('x', lx); l.latar.setAttribute('y', ly-10); l.latar.setAttribute('width', w);
+      l.teks.setAttribute('x', lx+8); l.teks.setAttribute('y', ly+4);
+      // garis dari label ke komponen, ujungnya mata panah
+      const s = Math.atan2(y-ly, x-(ax+arah*14));
+      const kaki = d => `L${x-7*Math.cos(s+d)} ${y-7*Math.sin(s+d)}`;
+      l.garis.setAttribute('d', `M${ax} ${ly}H${ax+arah*14}L${x} ${y}${kaki(0.5)}M${x} ${y}${kaki(-0.5)}`);
+      l.titik.setAttribute('cx', ax); l.titik.setAttribute('cy', ly);
+    });
+  });
+}
+
+// Mesin: pintu terbuka, kamera menghadap depan, label muncul
+let jarakTuju = 135;
+const jarakMesin = () => Math.max(110, 27/(Math.tan(camera.fov*Math.PI/360)*camera.aspect));
+tMesin.onclick = () => {
+  togglePintu();
+  tMesin.setAttribute('aria-pressed', buka);
+  aturPutar(false);
+  jarakTuju = buka ? jarakMesin() : 135;
+  tujuan = {t: Math.round(theta/(2*Math.PI))*2*Math.PI + (buka ? 0 : 0.5), p: buka ? 1.5708 : 1.4};
+};
+tOtomatis.onclick = () => { if (buka) tMesin.onclick(); aturPutar(!auto); };
+renderer.domElement.addEventListener('pointerdown', () => { if (!buka) aturPutar(false); });
+jarak = 135;
+satukanLabelPin(labelPin);
+gabungkan(box);
+const gabungKabel = () => [...kabel, ...kabelLampu, ...kabelLcd].forEach(k => gabungkan(k.grup));
+renderer.shadowMap.autoUpdate = false;   // bayangan hanya dihitung ulang saat pintu bergerak
+let sudutGambar = null, keadaan = '';
+renderer.domElement.addEventListener('webglcontextrestored', () => { keadaan = ''; renderer.shadowMap.needsUpdate = true; });
+let tampak = true;
+new IntersectionObserver(([e]) => tampak = e.isIntersecting).observe(document.body);
+const clock = new THREE.Clock();
+(function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05), k = 1 - Math.exp(-8*dt);
+  if (!tampak) return;
+  if (auto && !pointers.size) theta += dt*0.35;
+  if (tujuan) {
+    theta += (tujuan.t - theta)*k*0.6; phi += (tujuan.p - phi)*k*0.6;
+    if (Math.abs(tujuan.t-theta) + Math.abs(tujuan.p-phi) < 0.002) tujuan = null;
+  }
+  jarak += (jarakTuju - jarak)*k*0.6;
+  proses = Math.min(1, Math.max(0, proses + (buka ? dt : -dt)/1.3));
+  const kunci = Math.min(1, proses/0.25), ayun = Math.max(0, (proses-0.25)/0.75);
+  inti.rotation.z = lidah.rotation.z = -kunci*Math.PI/2;
+  engsel.rotation.y = ayun*ayun*(3-2*ayun)*2.1;
+  aturKabel();
+  if (engsel.rotation.y !== sudutGambar) { sudutGambar = engsel.rotation.y; gabungKabel(); renderer.shadowMap.needsUpdate = true; }
+  animasiLampu(); animasiLcd(dt); animasiPzem(dt);
+  camera.position.set(target.x + jarak*Math.sin(phi)*Math.sin(theta), target.y + jarak*Math.cos(phi), target.z + jarak*Math.sin(phi)*Math.cos(theta));
+  camera.lookAt(target);
+  // diam = tidak menggambar ulang (hemat GPU dan baterai)
+  const baru = [camera.position.x.toFixed(3), camera.position.y.toFixed(3), camera.position.z.toFixed(3),
+    proses, inti.rotation.z, teksturLcd.version, teksturPzem.version, tuas.rotation.x,
+    ...lampu.map(l => l.cahaya.intensity), ...layarLcd.map(m => m.color.getHex()), innerWidth, innerHeight].join();
+  svg.classList.toggle('tampil', buka && proses > 0.9);
+  if (baru === keadaan) return;
+  keadaan = baru;
+  renderer.render(scene, camera);
+  if (proses > 0) gambarLabel();
+})();
+</script>
+</body>
+</html>
