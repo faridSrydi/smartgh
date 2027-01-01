@@ -158,6 +158,17 @@ systemctl daemon-reload
 systemctl enable caddy
 systemctl restart caddy
 
+# Jika UFW aktif, buka port lokal & Hotspot (DNS 53, DHCP 67, HTTP 80, HTTPS 443, FastAPI 8000)
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
+  ufw allow in on wlan0 to any port 67 proto udp || true
+  ufw allow in on wlan0 to any port 53 || true
+  ufw allow from 10.42.0.0/24 || true
+  ufw allow 53 || true
+  ufw allow 80/tcp || true
+  ufw allow 443/tcp || true
+  ufw allow 8000/tcp || true
+fi
+
 echo ""
 echo "============================================================"
 echo " SELESAI!"

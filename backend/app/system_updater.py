@@ -519,6 +519,24 @@ class SystemUpdateManager:
                             capture_output=True,
                             timeout=10.0,
                         )
+                        # Jika firewall UFW aktif, izinkan DHCP (67/udp), DNS (53), HTTP/HTTPS/8000, dan subnet Hotspot 10.42.0.0/24
+                        subprocess.run(
+                            [
+                                "sudo",
+                                "-n",
+                                "bash",
+                                "-c",
+                                "if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi 'Status: active'; then "
+                                "ufw allow in on wlan0 to any port 67 proto udp >/dev/null 2>&1 || true; "
+                                "ufw allow in on wlan0 to any port 53 >/dev/null 2>&1 || true; "
+                                "ufw allow from 10.42.0.0/24 >/dev/null 2>&1 || true; "
+                                "ufw allow 80/tcp >/dev/null 2>&1 || true; "
+                                "ufw allow 443/tcp >/dev/null 2>&1 || true; "
+                                "ufw allow 8000/tcp >/dev/null 2>&1 || true; fi",
+                            ],
+                            capture_output=True,
+                            timeout=15.0,
+                        )
                         subprocess.run(["sudo", "-n", "systemctl", "daemon-reload"], capture_output=True, timeout=8.0)
                         subprocess.run(
                             ["sudo", "-n", "systemctl", "enable", "smartgh-wifi-fallback.service"],

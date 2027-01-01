@@ -82,7 +82,20 @@ is_hotspot_dhcp_running() {
   return 1
 }
 
+ensure_hotspot_firewall() {
+  # Jika firewall UFW aktif (policy DROP), izinkan DHCP (67/udp), DNS (53), HTTP/HTTPS/8000, & subnet Hotspot 10.42.0.0/24
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
+    ufw allow in on "$IFACE" to any port 67 proto udp >/dev/null 2>&1 || true
+    ufw allow in on "$IFACE" to any port 53 >/dev/null 2>&1 || true
+    ufw allow from 10.42.0.0/24 >/dev/null 2>&1 || true
+    ufw allow 80/tcp >/dev/null 2>&1 || true
+    ufw allow 443/tcp >/dev/null 2>&1 || true
+    ufw allow 8000/tcp >/dev/null 2>&1 || true
+  fi
+}
+
 ensure_hotspot_dhcp_alive() {
+  ensure_hotspot_firewall
   # 1. Pastikan wlan0 benar-benar memiliki IP 10.42.0.1/24
   if ! ip -4 addr show dev "$IFACE" 2>/dev/null | grep -q "${AP_IP}/"; then
     echo "[wifi-fallback] Memasang IP ${AP_IP}/24 pada ${IFACE}..."
@@ -108,6 +121,7 @@ ensure_hotspot_dhcp_alive() {
 
   echo "[wifi-fallback] Menyalakan dedicated dnsmasq (DHCP 10.42.0.10-200 + DNS lokal) di ${IFACE}..."
   if "$dnsmasq_bin" \
+    --user=root \
     --conf-file=/dev/null \
     --no-hosts \
     --no-resolv \
@@ -136,6 +150,7 @@ ensure_hotspot_dhcp_alive() {
   # Fallback darurat: jika port 53 dipakai proses lain, tetap nyalakan DHCP-only (--port=0) agar laptop pasti dapat IP 10.42.0.x!
   echo "[wifi-fallback] Port 53 sedang terpakai — menyalakan dnsmasq mode DHCP-only (--port=0) di ${IFACE}..."
   "$dnsmasq_bin" \
+    --user=root \
     --conf-file=/dev/null \
     --no-hosts \
     --port=0 \
