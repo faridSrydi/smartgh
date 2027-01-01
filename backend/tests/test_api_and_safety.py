@@ -798,9 +798,16 @@ def test_hardware_dosing_ack_verification_usb_fallback_and_stuck_pump_expiry(tmp
         assert t_cd.json()["returncode"] == 0
         assert t_cd.json()["cwd"].endswith("backend")
 
-        # 10. Verify Raspberry Pi Wi-Fi & Auto-Hotspot status endpoint
+        # 10. Verify Raspberry Pi Wi-Fi & Auto-Hotspot status + local-only hotspot buzzer notify hook
         w_st = client.get("/api/system/wifi/status")
         assert w_st.status_code == 200
         assert w_st.json()["hotspot_ssid"] == "SmartGreenhouse"
         assert w_st.json()["hotspot_ip"] == "10.42.0.1"
+
+        # Local daemon call succeeds without auth; proxied Cloudflare call is rejected (403)
+        r_local = client.post("/api/system/hotspot-notify")
+        assert r_local.status_code == 200
+        assert r_local.json()["notified"] is True
+        r_cf = client.post("/api/system/hotspot-notify", headers={"cf-connecting-ip": "1.2.3.4"})
+        assert r_cf.status_code == 403
 

@@ -135,6 +135,7 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
         "/api/auth/login",
         "/api/auth/logout",
         "/api/auth/me",
+        "/api/system/hotspot-notify",
     }
 
     @app.middleware("http")
@@ -355,9 +356,33 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     @app.post("/api/system/wifi/hotspot")
     async def system_wifi_hotspot(req: PiHotspotToggleRequest):
         try:
-            return await toggle_hotspot(req.enabled)
+            res = await toggle_hotspot(req.enabled)
+            if req.enabled:
+                serial_mgr.push_esp1_buzzer("hotspot_on")
+            return res
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/system/hotspot-notify")
+    def system_hotspot_notify(request: Request):
+        """Local-only hook called by Raspberry Pi auto-hotspot daemon to beep ESP32 #1 buzzer."""
+        client_host = request.client.host if request.client else ""
+        if (
+            client_host not in ("127.0.0.1", "::1", "localhost", "testclient")
+            or request.headers.get("cf-connecting-ip")
+            or request.headers.get("x-forwarded-for")
+        ):
+            raise HTTPException(status_code=403, detail="Hanya diizinkan dari perangkat lokal Raspberry Pi.")
+        beep_res = serial_mgr.push_esp1_buzzer("hotspot_on")
+        db.insert_alarm(
+            code="HOTSPOT_ACTIVE",
+            severity="info",
+            message="Mode Hotspot Offline 'SmartGreenhouse' aktif (Wi-Fi tidak terjangkau / tanpa internet).",
+            source="system",
+            is_simulation=False,
+            dedupe_window_s=120,
+        )
+        return {"notified": True, "buzzer": beep_res}
 
     @app.delete("/api/system/wifi/saved/{name}")
     async def system_wifi_forget(name: str):

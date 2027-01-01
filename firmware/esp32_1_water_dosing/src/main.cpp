@@ -218,6 +218,22 @@ void playLampTestSequence() {
   setPilotLamps(false, false, false);
 }
 
+void playHotspotMelody() {
+#if BUZZER_ENABLED
+  // 3 nada naik khas + kedip kuning-hijau tanda mode Hotspot Offline aktif
+  setPilotLamps(false, true, false);
+  playToneNote(880, 130, 40);
+  setPilotLamps(false, false, true);
+  playToneNote(1175, 130, 40);
+  setPilotLamps(false, true, true);
+  playToneNote(1568, 280, 40);
+  buzzerSilence();
+  if (!g_activePump.running) {
+    setPilotLamps(false, false, false);
+  }
+#endif
+}
+
 int getPumpPin(const String& pumpId) {
   if (pumpId == "nutrient_a") return g_pinPumpA;
   if (pumpId == "nutrient_b") return g_pinPumpB;
@@ -265,8 +281,30 @@ void initLcd() {
   lcdPrintRow(1, "Kualitas Air OK ");
 }
 
+uint32_t g_lcdHoldUntilMs = 0;
+
+void handleBuzzerCommand(JsonVariantConst payload) {
+  String pattern = payload["pattern"] | "hotspot_on";
+  if (pattern == "hotspot_on") {
+    if (g_lcdReady && !g_activePump.running) {
+      lcdPrintRow(0, "HOTSPOT AKTIF!  ");
+      lcdPrintRow(1, "SmartGreenhouse ");
+      g_lcdHoldUntilMs = millis() + 4000UL;
+    }
+    playHotspotMelody();
+  } else if (pattern == "alert") {
+    playStopAllBeep();
+  } else {
+    playDosingBeep();
+  }
+}
+
 void updateLcdDisplay(uint32_t nowMs) {
   if (!g_lcdReady) return;
+  if (g_lcdHoldUntilMs != 0 && !g_activePump.running) {
+    if ((int32_t)(nowMs - g_lcdHoldUntilMs) < 0) return;
+    g_lcdHoldUntilMs = 0;
+  }
   if (nowMs - g_lastLcdUpdateMs < 500UL) return;
   g_lastLcdUpdateMs = nowMs;
 
@@ -704,6 +742,8 @@ void pollSerialCommands() {
               handleConfigCommand(doc["payload"]);
             } else if (strcmp(topic, "water/pins") == 0 || strcmp(topic, "water/esp32_1/pins") == 0) {
               handlePinsCommand(doc["payload"]);
+            } else if (strcmp(topic, "water/buzzer") == 0 || strcmp(topic, "water/esp32_1/buzzer") == 0) {
+              handleBuzzerCommand(doc["payload"]);
             } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_1/ping") == 0) {
               publishStatus();
             }
@@ -731,6 +771,8 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     handleConfigCommand(doc.as<JsonVariantConst>());
   } else if (strcmp(topic, "water/esp32_1/pins") == 0 || strcmp(topic, "water/pins") == 0) {
     handlePinsCommand(doc.as<JsonVariantConst>());
+  } else if (strcmp(topic, "water/esp32_1/buzzer") == 0 || strcmp(topic, "water/buzzer") == 0) {
+    handleBuzzerCommand(doc.as<JsonVariantConst>());
   } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_1/ping") == 0) {
     publishStatus();
   }
@@ -762,6 +804,7 @@ void ensureWifiMqtt() {
         mqttClient.subscribe("water/esp32_1/dosing/command", 1);
         mqttClient.subscribe("water/esp32_1/config", 1);
         mqttClient.subscribe("water/esp32_1/pins", 1);
+        mqttClient.subscribe("water/esp32_1/buzzer", 1);
         mqttClient.subscribe("water/ping", 0);
         publishStatus();
       }
