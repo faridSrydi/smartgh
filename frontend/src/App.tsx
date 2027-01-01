@@ -200,8 +200,8 @@ export default function App() {
               </div>
               <div className="hidden truncate text-[11px] text-white/60 sm:block">
                 {snapshot?.active_profile?.plant_name
-                  ? `Tanaman aktif: ${snapshot.active_profile.plant_name}`
-                  : "Sistem Monitoring & Dosing Otomatis"}
+                  ? `LCA Decision Support System • ${snapshot.active_profile.plant_name}`
+                  : "LCA Decision Support System"}
               </div>
             </div>
           </button>
