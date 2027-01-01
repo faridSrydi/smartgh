@@ -99,7 +99,7 @@ export function LandingPage({ onLogin }: { onLogin: () => void }) {
             </div>
           </div>
           <div className="relative">
-            <div className="relative h-[420px] touch-none select-none sm:h-[540px]">
+            <div className="relative h-[420px] select-none sm:h-[540px]">
               {/* Smooth loading shimmer until first WebGL frame is rendered */}
               <div
                 aria-hidden={ready3d}
@@ -124,6 +124,15 @@ export function LandingPage({ onLogin }: { onLogin: () => void }) {
                   ready3d ? "opacity-100" : "opacity-0"
                 }`}
                 style={{ colorScheme: "normal" }}
+              />
+              {/* Mobile edge scroll gutters: ujung kiri & kanan layar tetap bisa scroll halaman */}
+              <div
+                aria-hidden
+                className="absolute bottom-14 -left-5 top-0 z-10 w-16 touch-pan-y lg:hidden"
+              />
+              <div
+                aria-hidden
+                className="absolute bottom-14 -right-5 top-0 z-10 w-16 touch-pan-y lg:hidden"
               />
             </div>
             <p className="relative text-center text-xs text-white/60">Geser model untuk memutarnya, tekan Mesin untuk melihat isinya</p>
