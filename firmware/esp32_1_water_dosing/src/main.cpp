@@ -31,6 +31,13 @@ String g_wifiPass = WIFI_PASS;
 String g_mqttHost = MQTT_HOST;
 uint16_t g_mqttPort = MQTT_PORT;
 
+uint8_t g_pinPumpA = PIN_RELAY_NUTRIENT_A;
+uint8_t g_pinPumpB = PIN_RELAY_NUTRIENT_B;
+uint8_t g_pinPumpPh = PIN_RELAY_PH_DOWN;
+uint8_t g_pinLampRed = PIN_LAMP_RED;
+uint8_t g_pinLampYellow = PIN_LAMP_YELLOW;
+uint8_t g_pinLampGreen = PIN_LAMP_GREEN;
+
 volatile uint32_t g_flowPulses = 0;
 float g_totalVolumeL = 0.0f;
 float g_lastFlowLMin = 0.0f;
@@ -95,10 +102,40 @@ void IRAM_ATTR onFlowPulse() {
   g_flowPulses++;
 }
 
+bool isValidPumpPin(uint8_t pin) {
+  return pin == PIN_RELAY_NUTRIENT_A || pin == PIN_RELAY_NUTRIENT_B || pin == PIN_RELAY_PH_DOWN;
+}
+
+bool isValidLampPin(uint8_t pin) {
+  return pin == PIN_LAMP_RED || pin == PIN_LAMP_YELLOW || pin == PIN_LAMP_GREEN;
+}
+
+void loadPinPrefs() {
+  g_prefs.begin("gh_pins", true);
+  uint8_t pa = g_prefs.getUChar("pump_a", PIN_RELAY_NUTRIENT_A);
+  uint8_t pb = g_prefs.getUChar("pump_b", PIN_RELAY_NUTRIENT_B);
+  uint8_t pp = g_prefs.getUChar("pump_ph", PIN_RELAY_PH_DOWN);
+  uint8_t lr = g_prefs.getUChar("lamp_r", PIN_LAMP_RED);
+  uint8_t ly = g_prefs.getUChar("lamp_y", PIN_LAMP_YELLOW);
+  uint8_t lg = g_prefs.getUChar("lamp_g", PIN_LAMP_GREEN);
+  g_prefs.end();
+
+  if (isValidPumpPin(pa) && isValidPumpPin(pb) && isValidPumpPin(pp) && pa != pb && pb != pp && pa != pp) {
+    g_pinPumpA = pa;
+    g_pinPumpB = pb;
+    g_pinPumpPh = pp;
+  }
+  if (isValidLampPin(lr) && isValidLampPin(ly) && isValidLampPin(lg) && lr != ly && ly != lg && lr != lg) {
+    g_pinLampRed = lr;
+    g_pinLampYellow = ly;
+    g_pinLampGreen = lg;
+  }
+}
+
 void setPilotLamps(bool red, bool yellow, bool green) {
-  digitalWrite(PIN_LAMP_RED, red ? HIGH : LOW);
-  digitalWrite(PIN_LAMP_YELLOW, yellow ? HIGH : LOW);
-  digitalWrite(PIN_LAMP_GREEN, green ? HIGH : LOW);
+  digitalWrite(g_pinLampRed, red ? HIGH : LOW);
+  digitalWrite(g_pinLampYellow, yellow ? HIGH : LOW);
+  digitalWrite(g_pinLampGreen, green ? HIGH : LOW);
 }
 
 void setPilotLampForPump(const String& pumpId) {
@@ -113,7 +150,9 @@ void forceAllRelaysOff() {
   digitalWrite(PIN_RELAY_NUTRIENT_A, RELAY_OFF_LEVEL);
   digitalWrite(PIN_RELAY_NUTRIENT_B, RELAY_OFF_LEVEL);
   digitalWrite(PIN_RELAY_PH_DOWN, RELAY_OFF_LEVEL);
-  setPilotLamps(false, false, false);
+  digitalWrite(PIN_LAMP_RED, LOW);
+  digitalWrite(PIN_LAMP_YELLOW, LOW);
+  digitalWrite(PIN_LAMP_GREEN, LOW);
 }
 
 void buzzerSilence() {
@@ -168,10 +207,21 @@ void playStopAllBeep() {
 #endif
 }
 
+void playLampTestSequence() {
+  setPilotLamps(true, false, false);
+  playToneNote(659, 220, 120);
+  setPilotLamps(false, true, false);
+  playToneNote(880, 220, 120);
+  setPilotLamps(false, false, true);
+  playToneNote(1175, 220, 120);
+  buzzerSilence();
+  setPilotLamps(false, false, false);
+}
+
 int getPumpPin(const String& pumpId) {
-  if (pumpId == "nutrient_a") return PIN_RELAY_NUTRIENT_A;
-  if (pumpId == "nutrient_b") return PIN_RELAY_NUTRIENT_B;
-  if (pumpId == "ph_down") return PIN_RELAY_PH_DOWN;
+  if (pumpId == "nutrient_a") return g_pinPumpA;
+  if (pumpId == "nutrient_b") return g_pinPumpB;
+  if (pumpId == "ph_down") return g_pinPumpPh;
   return -1;
 }
 
@@ -459,6 +509,81 @@ void serviceActivePump() {
 
 void publishStatus();
 
+void populatePinMapJson(JsonObject obj) {
+  obj["pump_nutrient_a"] = g_pinPumpA;
+  obj["pump_nutrient_b"] = g_pinPumpB;
+  obj["pump_ph_down"] = g_pinPumpPh;
+  obj["lamp_red"] = g_pinLampRed;
+  obj["lamp_yellow"] = g_pinLampYellow;
+  obj["lamp_green"] = g_pinLampGreen;
+}
+
+void handlePinsCommand(JsonVariantConst payload) {
+  String action = payload["action"] | "set";
+  if (action == "test_lamps") {
+    JsonDocument ack;
+    ack["node_id"] = NODE_ID;
+    ack["tested"] = !g_activePump.running;
+    populatePinMapJson(ack["pin_map"].to<JsonObject>());
+    emitMessage("water/esp32_1/pins/ack", ack);
+    Serial.flush();
+    if (!g_activePump.running) {
+      playLampTestSequence();
+    }
+    return;
+  }
+
+  uint8_t pa = payload["pump_nutrient_a"] | g_pinPumpA;
+  uint8_t pb = payload["pump_nutrient_b"] | g_pinPumpB;
+  uint8_t pp = payload["pump_ph_down"] | g_pinPumpPh;
+  uint8_t lr = payload["lamp_red"] | g_pinLampRed;
+  uint8_t ly = payload["lamp_yellow"] | g_pinLampYellow;
+  uint8_t lg = payload["lamp_green"] | g_pinLampGreen;
+
+  bool pumpsOk = isValidPumpPin(pa) && isValidPumpPin(pb) && isValidPumpPin(pp) && pa != pb && pb != pp && pa != pp;
+  bool lampsOk = isValidLampPin(lr) && isValidLampPin(ly) && isValidLampPin(lg) && lr != ly && ly != lg && lr != lg;
+
+  JsonDocument ack;
+  ack["node_id"] = NODE_ID;
+  if (!pumpsOk || !lampsOk) {
+    ack["saved"] = false;
+    ack["error"] = "Pin GPIO tidak valid atau duplikat";
+    populatePinMapJson(ack["pin_map"].to<JsonObject>());
+    emitMessage("water/esp32_1/pins/ack", ack);
+    Serial.flush();
+    return;
+  }
+
+  if (g_activePump.running) {
+    stopActivePump("stopped", "Pin mapping updated");
+  }
+  forceAllRelaysOff();
+
+  g_pinPumpA = pa;
+  g_pinPumpB = pb;
+  g_pinPumpPh = pp;
+  g_pinLampRed = lr;
+  g_pinLampYellow = ly;
+  g_pinLampGreen = lg;
+
+  g_prefs.begin("gh_pins", false);
+  g_prefs.putUChar("pump_a", g_pinPumpA);
+  g_prefs.putUChar("pump_b", g_pinPumpB);
+  g_prefs.putUChar("pump_ph", g_pinPumpPh);
+  g_prefs.putUChar("lamp_r", g_pinLampRed);
+  g_prefs.putUChar("lamp_y", g_pinLampYellow);
+  g_prefs.putUChar("lamp_g", g_pinLampGreen);
+  g_prefs.end();
+
+  ack["saved"] = true;
+  populatePinMapJson(ack["pin_map"].to<JsonObject>());
+  emitMessage("water/esp32_1/pins/ack", ack);
+  publishStatus();
+  Serial.flush();
+
+  playLampTestSequence();
+}
+
 void handleDosingCommand(JsonVariantConst payload) {
   String action = payload["action"] | "";
   String pumpId = payload["pump_id"] | "";
@@ -568,6 +693,8 @@ void pollSerialCommands() {
               handleDosingCommand(doc["payload"]);
             } else if (strcmp(topic, "water/config") == 0 || strcmp(topic, "water/esp32_1/config") == 0) {
               handleConfigCommand(doc["payload"]);
+            } else if (strcmp(topic, "water/pins") == 0 || strcmp(topic, "water/esp32_1/pins") == 0) {
+              handlePinsCommand(doc["payload"]);
             } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_1/ping") == 0) {
               publishStatus();
             }
@@ -593,6 +720,8 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     handleDosingCommand(doc.as<JsonVariantConst>());
   } else if (strcmp(topic, "water/esp32_1/config") == 0 || strcmp(topic, "water/config") == 0) {
     handleConfigCommand(doc.as<JsonVariantConst>());
+  } else if (strcmp(topic, "water/esp32_1/pins") == 0 || strcmp(topic, "water/pins") == 0) {
+    handlePinsCommand(doc.as<JsonVariantConst>());
   } else if (strcmp(topic, "water/ping") == 0 || strcmp(topic, "water/esp32_1/ping") == 0) {
     publishStatus();
   }
@@ -623,6 +752,7 @@ void ensureWifiMqtt() {
       if (mqttClient.connect("esp32_1_water", nullptr, nullptr, "water/esp32_1/status", 1, true, lwt)) {
         mqttClient.subscribe("water/esp32_1/dosing/command", 1);
         mqttClient.subscribe("water/esp32_1/config", 1);
+        mqttClient.subscribe("water/esp32_1/pins", 1);
         mqttClient.subscribe("water/ping", 0);
         publishStatus();
       }
@@ -650,6 +780,7 @@ void publishStatus() {
   }
   doc["firmware"] = FIRMWARE_VERSION;
   doc["lcd_ready"] = g_lcdReady;
+  populatePinMapJson(doc["pin_map"].to<JsonObject>());
   doc["is_simulation"] = false;
   emitMessage("water/esp32_1/status", doc);
 }
@@ -766,6 +897,7 @@ void setup() {
   analogSetAttenuation(ADC_11db);
 
   initLcd();
+  loadPinPrefs();
   playStartupMelody();
   am2301.begin();
   pinMode(PIN_FLOW_PULSE, INPUT_PULLUP);

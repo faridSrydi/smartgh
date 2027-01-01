@@ -168,6 +168,13 @@ class MqttService:
                 "is_simulation": bool(payload.get("is_simulation", False)),
             }
             self.db.upsert_device_status(status_record)
+            if node_id == "esp32_1" and not status_record["is_simulation"] and isinstance(payload.get("pin_map"), dict):
+                pm = payload["pin_map"]
+                if (
+                    {pm.get("pump_nutrient_a"), pm.get("pump_nutrient_b"), pm.get("pump_ph_down")} == {25, 26, 33}
+                    and {pm.get("lamp_red"), pm.get("lamp_yellow"), pm.get("lamp_green")} == {13, 19, 23}
+                ):
+                    self.db.save_esp1_pin_map(pm)
             if not status_record["online"]:
                 alarm = self.db.insert_alarm(
                     code=f"{node_id.upper()}_OFFLINE",

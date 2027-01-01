@@ -47,6 +47,7 @@ from .schemas import (
     CultivationCycleCreate,
     CultivationCycleUpdate,
     DosingModeRequest,
+    Esp1PinMapUpdate,
     EspConfigPushRequest,
     FirmwareFlashRequest,
     FirmwareProbeRequest,
@@ -953,6 +954,28 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             )
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/connections/esp1-pins")
+    def get_esp1_pins():
+        return {
+            "pin_map": db.get_esp1_pin_map(),
+            "pump_options": [25, 26, 33],
+            "lamp_options": [13, 19, 23],
+        }
+
+    @app.put("/api/connections/esp1-pins")
+    def update_esp1_pins(req: Esp1PinMapUpdate):
+        pin_map = req.model_dump()
+        saved = db.save_esp1_pin_map(pin_map)
+        push_res = serial_mgr.push_esp1_pins({"action": "set", **saved})
+        return {
+            "pin_map": saved,
+            **push_res,
+        }
+
+    @app.post("/api/connections/esp1-pins/test-lamps")
+    def test_esp1_lamps():
+        return serial_mgr.push_esp1_pins({"action": "test_lamps"})
 
     # ---------- WebSocket Realtime Hub ----------
     @app.websocket("/ws")

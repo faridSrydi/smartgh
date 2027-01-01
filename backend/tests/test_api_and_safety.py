@@ -697,3 +697,41 @@ def test_hardware_dosing_ack_verification_usb_fallback_and_stuck_pump_expiry(tmp
             sm.sys.platform = orig_platform
             sm.serial.Serial = orig_serial
 
+        # 8. Verify ESP32 #1 GPIO pin swap endpoints (validation, save, persist across reset-db)
+        g_pins = client.get("/api/connections/esp1-pins")
+        assert g_pins.status_code == 200
+        assert g_pins.json()["pin_map"]["lamp_red"] == 13
+
+        # Duplicate lamp pin must be rejected (422)
+        bad_pins = client.put(
+            "/api/connections/esp1-pins",
+            json={
+                "pump_nutrient_a": 25,
+                "pump_nutrient_b": 26,
+                "pump_ph_down": 33,
+                "lamp_red": 23,
+                "lamp_yellow": 23,
+                "lamp_green": 19,
+            },
+        )
+        assert bad_pins.status_code == 422
+
+        # Valid swapped pin map saves cleanly & survives reset-db
+        ok_pins = client.put(
+            "/api/connections/esp1-pins",
+            json={
+                "pump_nutrient_a": 26,
+                "pump_nutrient_b": 33,
+                "pump_ph_down": 25,
+                "lamp_red": 23,
+                "lamp_yellow": 13,
+                "lamp_green": 19,
+            },
+        )
+        assert ok_pins.status_code == 200
+        assert ok_pins.json()["pin_map"]["lamp_red"] == 23
+        assert ok_pins.json()["pin_map"]["pump_nutrient_a"] == 26
+        assert client.post("/api/system/reset-db").status_code == 200
+        assert client.get("/api/connections/esp1-pins").json()["pin_map"]["lamp_red"] == 23
+        assert client.post("/api/connections/esp1-pins/test-lamps").status_code == 200
+

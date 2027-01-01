@@ -187,3 +187,20 @@ class EspConfigPushRequest(BaseModel):
     mqtt_port: int = Field(default=1883, ge=1, le=65535)
     port: Optional[str] = Field(default=None, max_length=64)
     target_node: Optional[Literal["esp32_1", "esp32_2"]] = None
+
+
+class Esp1PinMapUpdate(BaseModel):
+    pump_nutrient_a: Literal[25, 26, 33] = 25
+    pump_nutrient_b: Literal[25, 26, 33] = 26
+    pump_ph_down: Literal[25, 26, 33] = 33
+    lamp_red: Literal[13, 19, 23] = 13
+    lamp_yellow: Literal[13, 19, 23] = 19
+    lamp_green: Literal[13, 19, 23] = 23
+
+    @model_validator(mode="after")
+    def validate_unique_pins(self) -> "Esp1PinMapUpdate":
+        if len({self.pump_nutrient_a, self.pump_nutrient_b, self.pump_ph_down}) != 3:
+            raise ValueError("Ketiga pin GPIO pompa dosing (25, 26, 33) harus berbeda satu sama lain.")
+        if len({self.lamp_red, self.lamp_yellow, self.lamp_green}) != 3:
+            raise ValueError("Ketiga pin GPIO pilot lamp (13, 19, 23) harus berbeda satu sama lain.")
+        return self

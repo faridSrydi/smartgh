@@ -19,11 +19,21 @@ import {
 import { api } from "../api";
 import type {
   ConnectionStatusResponse,
+  Esp1PinMap,
   FirmwareJob,
   FirmwareStatusResponse,
   SystemUpdateJob,
   SystemUpdateStatusResponse,
 } from "../types";
+
+const DEFAULT_PIN_MAP: Esp1PinMap = {
+  pump_nutrient_a: 25,
+  pump_nutrient_b: 26,
+  pump_ph_down: 33,
+  lamp_red: 13,
+  lamp_yellow: 19,
+  lamp_green: 23,
+};
 
 export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const [section, setSection] = useState<"connect" | "flash">("connect");
@@ -33,6 +43,9 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const [updateJob, setUpdateJob] = useState<SystemUpdateJob | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [restartingWait, setRestartingWait] = useState(false);
+  const [pinMap, setPinMap] = useState<Esp1PinMap>(DEFAULT_PIN_MAP);
+  const [savingPins, setSavingPins] = useState(false);
+  const [testingLamps, setTestingLamps] = useState(false);
   const [connStatus, setConnStatus] = useState<ConnectionStatusResponse | null>(null);
   const [status, setStatus] = useState<FirmwareStatusResponse | null>(null);
   const [selectedPort, setSelectedPort] = useState<string>("");
@@ -63,10 +76,11 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const loadAll = useCallback(async () => {
     setScanning(true);
     try {
-      const [fw, conn, upd] = await Promise.all([
+      const [fw, conn, upd, pins] = await Promise.all([
         api.getFirmwareStatus(),
         api.getConnectionsStatus(),
         api.getSystemUpdateStatus().catch(() => null),
+        api.getEsp1Pins().catch(() => null),
       ]);
       setStatus(fw);
       setConnStatus(conn);
@@ -74,6 +88,9 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       if (upd) {
         setSysUpdate(upd);
         setUpdateJob(upd.job);
+      }
+      if (pins?.pin_map) {
+        setPinMap(pins.pin_map);
       }
 
       const firstPort = conn.ports[0]?.device || fw.ports[0]?.device || "";
@@ -179,6 +196,95 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       setUpdateJob(nextJob);
     } catch (e) {
       setNotice({ type: "err", text: (e as Error).message });
+    }
+  };
+
+  // Auto-swap pin helper so all 3 pins in a group always remain unique with zero conflict errors
+  const handleSwapPumpPin = (
+    key: "pump_nutrient_a" | "pump_nutrient_b" | "pump_ph_down",
+    nextPin: 25 | 26 | 33
+  ) => {
+    setPinMap((prev) => {
+      const currentPin = prev[key];
+      if (currentPin === nextPin) return prev;
+      const updated = { ...prev };
+      const keys: ("pump_nutrient_a" | "pump_nutrient_b" | "pump_ph_down")[] = [
+        "pump_nutrient_a",
+        "pump_nutrient_b",
+        "pump_ph_down",
+      ];
+      for (const k of keys) {
+        if (k !== key && prev[k] === nextPin) {
+          updated[k] = currentPin;
+        }
+      }
+      updated[key] = nextPin;
+      return updated;
+    });
+  };
+
+  const handleSwapLampPin = (
+    key: "lamp_red" | "lamp_yellow" | "lamp_green",
+    nextPin: 13 | 19 | 23
+  ) => {
+    setPinMap((prev) => {
+      const currentPin = prev[key];
+      if (currentPin === nextPin) return prev;
+      const updated = { ...prev };
+      const keys: ("lamp_red" | "lamp_yellow" | "lamp_green")[] = [
+        "lamp_red",
+        "lamp_yellow",
+        "lamp_green",
+      ];
+      for (const k of keys) {
+        if (k !== key && prev[k] === nextPin) {
+          updated[k] = currentPin;
+        }
+      }
+      updated[key] = nextPin;
+      return updated;
+    });
+  };
+
+  const handleSavePins = async () => {
+    setSavingPins(true);
+    setNotice(null);
+    try {
+      const res = await api.saveEsp1Pins(pinMap);
+      setPinMap(res.pin_map);
+      if (res.ack && res.ack.saved) {
+        setNotice({
+          type: "ok",
+          text: `Mapping pin tersimpan permanen di ESP32 #1 (${res.via})! Lampu akan berkedip berurutan Merah → Kuning → Hijau untuk verifikasi.`,
+        });
+      } else {
+        setNotice({
+          type: res.sent ? "ok" : "err",
+          text: res.note || "Pengaturan pin dikirim ke ESP32 #1.",
+        });
+      }
+    } catch (e) {
+      setNotice({ type: "err", text: (e as Error).message });
+    } finally {
+      setSavingPins(false);
+    }
+  };
+
+  const handleTestLamps = async () => {
+    setTestingLamps(true);
+    setNotice(null);
+    try {
+      const res = await api.testEsp1Lamps();
+      setNotice({
+        type: res.sent ? "ok" : "err",
+        text: res.ack
+          ? "Tes urutan pilot lamp dijalankan: perhatikan kedipan Merah → Kuning → Hijau pada panel."
+          : res.note || "Perintah tes lampu dikirim ke ESP32 #1.",
+      });
+    } catch (e) {
+      setNotice({ type: "err", text: (e as Error).message });
+    } finally {
+      setTestingLamps(false);
     }
   };
 
@@ -696,6 +802,138 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 </button>
               </div>
             </form>
+          </div>
+
+          {/* Panel C: Tukar Pin GPIO Pompa Dosing & Pilot Lamp (Tanpa Solder Ulang) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Cpu className="h-4 w-4 text-teal-700" /> Tukar Pin Pompa Dosing &amp; Lampu Pilot (Tanpa Solder Ulang)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Jika kabel pompa atau warna lampu pilot terbalik setelah disolder, cukup tukar pinnya di sini. Pengaturan disimpan permanen di memori ESP32 #1 (tidak hilang saat listrik mati).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingPins || testingLamps}
+                onClick={() => setPinMap(DEFAULT_PIN_MAP)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Reset Bawaan
+              </button>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2">
+              {/* 3 Pompa Dosing */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                  Mapping 3 Pompa Dosing (GPIO 25 / 26 / 33)
+                </div>
+                {(
+                  [
+                    { key: "pump_nutrient_a", label: "Pompa Nutrisi A", hint: "Bawaan: GPIO 25" },
+                    { key: "pump_nutrient_b", label: "Pompa Nutrisi B", hint: "Bawaan: GPIO 26" },
+                    { key: "pump_ph_down", label: "Pompa pH Down", hint: "Bawaan: GPIO 33" },
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2 border border-slate-200/80"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-slate-800">{item.label}</div>
+                      <div className="text-[11px] text-slate-400">{item.hint}</div>
+                    </div>
+                    <select
+                      value={pinMap[item.key]}
+                      onChange={(e) =>
+                        handleSwapPumpPin(item.key, Number(e.target.value) as 25 | 26 | 33)
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs font-bold text-slate-800"
+                    >
+                      <option value={25}>GPIO 25</option>
+                      <option value={26}>GPIO 26</option>
+                      <option value={33}>GPIO 33</option>
+                    </select>
+                  </div>
+                ))}
+              </div>
+
+              {/* 3 Pilot Lamp */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                  Mapping 3 Lampu Pilot (GPIO 13 / 19 / 23)
+                </div>
+                {(
+                  [
+                    {
+                      key: "lamp_red",
+                      label: "Lampu Merah (Indikator pH Down)",
+                      dot: "bg-red-500",
+                      hint: "Bawaan: GPIO 13",
+                    },
+                    {
+                      key: "lamp_yellow",
+                      label: "Lampu Kuning (Indikator Nutrisi A)",
+                      dot: "bg-amber-400",
+                      hint: "Bawaan: GPIO 19",
+                    },
+                    {
+                      key: "lamp_green",
+                      label: "Lampu Hijau (Indikator Nutrisi B)",
+                      dot: "bg-emerald-500",
+                      hint: "Bawaan: GPIO 23",
+                    },
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2 border border-slate-200/80"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className={`h-3 w-3 shrink-0 rounded-full ${item.dot} ring-2 ring-slate-200`} />
+                      <div>
+                        <div className="text-xs font-bold text-slate-800">{item.label}</div>
+                        <div className="text-[11px] text-slate-400">{item.hint}</div>
+                      </div>
+                    </div>
+                    <select
+                      value={pinMap[item.key]}
+                      onChange={(e) =>
+                        handleSwapLampPin(item.key, Number(e.target.value) as 13 | 19 | 23)
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs font-bold text-slate-800"
+                    >
+                      <option value={13}>GPIO 13</option>
+                      <option value={19}>GPIO 19</option>
+                      <option value={23}>GPIO 23</option>
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={savingPins || testingLamps}
+                onClick={handleTestLamps}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-4 py-2.5 text-xs font-bold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+              >
+                {testingLamps ? "Mengetes..." : "Tes Urutan Lampu (M → K → H)"}
+              </button>
+              <button
+                type="button"
+                disabled={savingPins || testingLamps}
+                onClick={handleSavePins}
+                className="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300"
+              >
+                <Send className="h-4 w-4" />
+                {savingPins ? "Menyimpan..." : "Simpan & Terapkan ke ESP32 #1"}
+              </button>
+            </div>
           </div>
         </div>
       )}

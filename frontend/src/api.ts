@@ -3,6 +3,8 @@ import type {
   CalibrationRow,
   ConnectionStatusResponse,
   DosingLogRow,
+  Esp1PinMap,
+  Esp1PinMapResponse,
   FirmwareJob,
   FirmwareStatusResponse,
   LcaDssSummary,
@@ -338,6 +340,27 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+  getEsp1Pins: () => request<Esp1PinMapResponse>("/api/connections/esp1-pins"),
+  saveEsp1Pins: (pinMap: Esp1PinMap) =>
+    request<{
+      pin_map: Esp1PinMap;
+      sent: boolean;
+      via: string;
+      ack: Record<string, unknown> | null;
+      note?: string;
+    }>("/api/connections/esp1-pins", {
+      method: "PUT",
+      body: JSON.stringify(pinMap),
+    }),
+  testEsp1Lamps: () =>
+    request<{
+      sent: boolean;
+      via: string;
+      ack: Record<string, unknown> | null;
+      note?: string;
+    }>("/api/connections/esp1-pins/test-lamps", {
+      method: "POST",
+    }),
 };
 
 export function formatTimeShort(iso?: string | null): string {

@@ -456,3 +456,18 @@ export interface SystemUpdateStatusResponse {
   last_check: SystemUpdateCheckInfo | null;
   job: SystemUpdateJob;
 }
+
+export interface Esp1PinMap {
+  pump_nutrient_a: 25 | 26 | 33;
+  pump_nutrient_b: 25 | 26 | 33;
+  pump_ph_down: 25 | 26 | 33;
+  lamp_red: 13 | 19 | 23;
+  lamp_yellow: 13 | 19 | 23;
+  lamp_green: 13 | 19 | 23;
+}
+
+export interface Esp1PinMapResponse {
+  pin_map: Esp1PinMap;
+  pump_options: (25 | 26 | 33)[];
+  lamp_options: (13 | 19 | 23)[];
+}

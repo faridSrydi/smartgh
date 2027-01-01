@@ -124,6 +124,7 @@ class _PortWorker:
         self.last_rx_at: Optional[float] = None
         self.opened_mono: float = time.monotonic()
         self.last_ack: Optional[Dict[str, Any]] = None
+        self.last_pins_ack: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         self.ser: Optional[serial.Serial] = None
         self._write_lock = threading.Lock()
@@ -234,6 +235,10 @@ class _PortWorker:
 
         if topic.endswith("/config/ack"):
             self.last_ack = payload
+            return
+
+        if topic.endswith("/pins/ack"):
+            self.last_pins_ack = payload
             return
 
         if topic.endswith("/status"):
@@ -443,6 +448,60 @@ class SerialConnectionManager:
             if w.send_frame("water/esp32_1/dosing/command", payload):
                 sent_any = True
         return sent_any
+
+    def push_esp1_pins(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Push GPIO pin mapping or lamp test command to ESP32 #1 over USB Serial and/or MQTT."""
+        targets: List[_PortWorker] = []
+        with self._lock:
+            port = self._node_to_port.get("esp32_1")
+            primary = self._workers.get(port) if port else None
+            if primary and primary.ser and primary.ser.is_open:
+                targets.append(primary)
+            else:
+                for w in self._workers.values():
+                    if w.ser and w.ser.is_open and w.node_id in (None, "esp32_1"):
+                        targets.append(w)
+
+        usb_sent = False
+        for w in targets:
+            w.last_pins_ack = None
+            if w.send_frame("water/esp32_1/pins", payload):
+                usb_sent = True
+
+        mqtt_sent = self.mqtt.publish("water/esp32_1/pins", payload, qos=1)
+
+        if usb_sent:
+            deadline = time.monotonic() + 1.2
+            while time.monotonic() < deadline:
+                for w in targets:
+                    if w.last_pins_ack is not None:
+                        return {
+                            "sent": True,
+                            "via": f"usb:{w.port}",
+                            "ack": w.last_pins_ack,
+                        }
+                time.sleep(0.05)
+            return {
+                "sent": True,
+                "via": f"usb:{targets[0].port}",
+                "ack": None,
+                "note": "Perintah dikirim via USB, tetapi ESP32 #1 belum membalas. Pastikan firmware v1.4.3 sudah di-install di tab Install Firmware (.bin).",
+            }
+
+        if mqtt_sent:
+            return {
+                "sent": True,
+                "via": "mqtt:water/esp32_1/pins",
+                "ack": None,
+                "note": "Pengaturan pin dikirim via Wi-Fi MQTT ke ESP32 #1.",
+            }
+
+        return {
+            "sent": False,
+            "via": "saved_db_only",
+            "ack": None,
+            "note": "Tersimpan di server, tetapi ESP32 #1 sedang tidak terhubung. Sambungkan ESP32 #1 lalu klik Simpan & Terapkan lagi.",
+        }
 
     def push_esp_config(
         self,

@@ -1067,87 +1067,7 @@ class Database:
             conn.execute(
                 """
                 UPDATE calibrations
-                SET factor = ?, offset = ?, scale = ?, is_calibrated = ?, calibrated_at = ?, notes = ?
-                WHERE sensor_key = ?
-                """,
-                (
-                    float(updates.get("factor", existing["factor"])),
-                    float(updates.get("offset", existing["offset"])),
-                    updates.get("scale", existing["scale"]),
-                    int(bool(updates.get("is_calibrated", True))),
-                    now,
-                    updates.get("notes", existing["notes"]),
-                    sensor_key,
-                ),
-            )
-        return self.get_calibration(sensor_key)
-
-    # ---------- Operator Research Notes (Bab 15.6) ----------
-    def add_operator_note(self, data: Dict[str, Any], is_simulation: bool = False) -> Dict[str, Any]:
-        now = utc_now_iso()
-        with self.connect() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO operator_notes (timestamp, zone_id, profile_id, plant_stage, leaf_count, plant_height_cm, note, is_simulation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    now,
-                    data.get("zone_id", "tank_A"),
-                    data.get("profile_id", ""),
-                    data.get("plant_stage", "vegetatif"),
-                    data.get("leaf_count"),
-                    data.get("plant_height_cm"),
-                    data["note"],
-                    int(is_simulation),
-                ),
-            )
-            row = conn.execute("SELECT * FROM operator_notes WHERE id = ?", (cur.lastrowid,)).fetchone()
-            return dict(row)
-
-    def get_operator_notes(self, limit: int = 100, is_simulation: bool = False) -> List[Dict[str, Any]]:
-        with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM operator_notes WHERE is_simulation = ? ORDER BY id DESC LIMIT ?",
-                (int(is_simulation), limit),
-            ).fetchall()
-        return [dict(r) for r in rows]
-
-    # ---------- LCA Factors & Cultivation Cycles (Before-After / EEI) ----------
-    def get_lca_factors(self) -> Dict[str, Any]:
-        with self.connect() as conn:
-            row = conn.execute("SELECT * FROM lca_factors WHERE id = 1").fetchone()
-        return dict(row) if row else {}
-
-    def update_lca_factors(self, updates: Dict[str, Any]) -> Dict[str, Any]:
-        existing = self.get_lca_factors()
-        merged = {**existing, **updates}
-        now = utc_now_iso()
-        with self.connect() as conn:
-            conn.execute(
-                """
-                UPDATE lca_factors
-                SET electricity_tariff_idr_kwh = ?,
-                    electricity_ef_kg_co2e_kwh = ?,
-                    nutrient_a_price_idr_ml = ?,
-                    nutrient_b_price_idr_ml = ?,
-                    ph_down_price_idr_ml = ?,
-                    nutrient_ef_kg_co2e_l = ?,
-                    ph_down_ef_kg_co2e_l = ?,
-                    water_price_idr_l = ?,
-                    water_ef_kg_co2e_m3 = ?,
-                    reference_note = ?,
-                    updated_at = ?
-                WHERE id = 1
-                """,
-                (
-                    float(merged["electricity_tariff_idr_kwh"]),
-                    float(merged["electricity_ef_kg_co2e_kwh"]),
-                    float(merged["nutrient_a_price_idr_ml"]),
-                    float(merged["nutrient_b_price_idr_ml"]),
-                    float(merged["ph_down_price_idr_ml"]),
-                    float(merged["nutrient_ef_kg_co2e_l"]),
-                    float(merged["ph_down_ef_kg_co2e_l"]),
+nmjjjjjjjjjjjjjjjjjjjjj,,,,,,,,,,,,,,,,,,
                     float(merged["water_price_idr_l"]),
                     float(merged["water_ef_kg_co2e_m3"]),
                     str(merged.get("reference_note", "")),
@@ -1301,8 +1221,50 @@ class Database:
             "iot_ph_down_ml": round(doses.get("ph_down", 0.0), 2),
         }
 
+    # ---------- ESP32 #1 GPIO Pin Map (Tukar Pin Pompa & Pilot Lamp Tanpa Solder Ulang) ----------
+    DEFAULT_ESP1_PIN_MAP: Dict[str, int] = {
+        "pump_nutrient_a": 25,
+        "pump_nutrient_b": 26,
+        "pump_ph_down": 33,
+        "lamp_red": 13,
+        "lamp_yellow": 19,
+        "lamp_green": 23,
+    }
+
+    def get_esp1_pin_map(self) -> Dict[str, int]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM system_settings WHERE key = 'esp32_1_pin_map'"
+            ).fetchone()
+        if row and row["value"]:
+            try:
+                parsed = json.loads(row["value"])
+                if isinstance(parsed, dict):
+                    merged = {**self.DEFAULT_ESP1_PIN_MAP}
+                    for k in merged:
+                        if k in parsed and isinstance(parsed[k], int):
+                            merged[k] = int(parsed[k])
+                    return merged
+            except Exception:
+                pass
+        return dict(self.DEFAULT_ESP1_PIN_MAP)
+
+    def save_esp1_pin_map(self, pin_map: Dict[str, int]) -> Dict[str, int]:
+        clean = {k: int(pin_map[k]) for k in self.DEFAULT_ESP1_PIN_MAP if k in pin_map}
+        merged = {**self.DEFAULT_ESP1_PIN_MAP, **clean}
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO system_settings (key, value)
+                VALUES ('esp32_1_pin_map', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (json.dumps(merged),),
+            )
+        return merged
+
     def clear_all_data(self) -> Dict[str, int]:
-        """Wipe all user/telemetry/profile/cycle/alarm/log tables while preserving auth_secret."""
+        """Wipe all user/telemetry/profile/cycle/alarm/log tables while preserving auth_secret & pin_map."""
         tables = (
             "sensor_readings",
             "pzem_readings",
@@ -1321,7 +1283,9 @@ class Database:
             for tbl in tables:
                 cur = conn.execute(f"DELETE FROM {tbl}")
                 deleted_counts[tbl] = cur.rowcount
-            conn.execute("DELETE FROM system_settings WHERE key != 'auth_secret'")
+            conn.execute(
+                "DELETE FROM system_settings WHERE key NOT IN ('auth_secret', 'esp32_1_pin_map')"
+            )
         # Re-seed clean defaults (Simulasi demo data + default calibrations/settings; Production stays empty)
         self._seed_defaults()
         return deleted_counts
