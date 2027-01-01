@@ -621,6 +621,32 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
 
   const isRunning = job?.status === "running";
 
+  // Map setiap port USB ke identitas ESP32 #1 / ESP32 #2 agar tidak pernah terbalik saat flash
+  const portNodeMap: Record<string, string | null> = {};
+  for (const p of connStatus?.ports || []) {
+    portNodeMap[p.device] = p.node_id ?? null;
+  }
+  const esp1Port = Object.entries(portNodeMap).find(([, n]) => n === "esp32_1")?.[0] || null;
+  const esp2Port = Object.entries(portNodeMap).find(([, n]) => n === "esp32_2")?.[0] || null;
+  const expectedNodeForTarget = selectedTarget === "esp32_1_water_dosing" ? "esp32_1" : "esp32_2";
+  const selectedPortNode = selectedPort ? portNodeMap[selectedPort] || null : null;
+  const isPortMismatched = Boolean(selectedPortNode && selectedPortNode !== expectedNodeForTarget);
+  const matchedPortForTarget = expectedNodeForTarget === "esp32_1" ? esp1Port : esp2Port;
+
+  const formatNodeTag = (nodeId: string | null | undefined) => {
+    if (nodeId === "esp32_1") return "ESP32 #1 (Air & Dosing)";
+    if (nodeId === "esp32_2") return "ESP32 #2 (Listrik AC)";
+    return "Belum dikenali";
+  };
+
+  const handleSelectTarget = (targetId: "esp32_1_water_dosing" | "esp32_2_pzem_electric") => {
+    setSelectedTarget(targetId);
+    const autoPort = targetId === "esp32_1_water_dosing" ? esp1Port : esp2Port;
+    if (autoPort) {
+      setSelectedPort(autoPort);
+    }
+  };
+
   const SUB_TABS = [
     { id: "connect", label: "Wi-Fi & USB", icon: Wifi },
     { id: "flash", label: "Pin & Firmware", icon: Cpu },
@@ -1230,6 +1256,48 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               </div>
             </div>
 
+            {/* Info cepat posisi port USB ESP32 #1 & ESP32 #2 */}
+            <div className="grid gap-2 sm:grid-cols-2 text-xs">
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => handleSelectTarget("esp32_1_water_dosing")}
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                  selectedTarget === "esp32_1_water_dosing"
+                    ? "border-teal-600 bg-teal-50/70"
+                    : "border-slate-200 bg-slate-50/70 hover:bg-slate-100/70"
+                }`}
+              >
+                <span className="font-bold text-slate-800">ESP32 #1 (Air &amp; Dosing)</span>
+                <span
+                  className={`rounded-lg px-2 py-0.5 font-mono text-[11px] font-bold ${
+                    esp1Port ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"
+                  }`}
+                >
+                  {esp1Port || "Belum terdeteksi"}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => handleSelectTarget("esp32_2_pzem_electric")}
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                  selectedTarget === "esp32_2_pzem_electric"
+                    ? "border-teal-600 bg-teal-50/70"
+                    : "border-slate-200 bg-slate-50/70 hover:bg-slate-100/70"
+                }`}
+              >
+                <span className="font-bold text-slate-800">ESP32 #2 (Listrik AC)</span>
+                <span
+                  className={`rounded-lg px-2 py-0.5 font-mono text-[11px] font-bold ${
+                    esp2Port ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"
+                  }`}
+                >
+                  {esp2Port || "Belum terdeteksi"}
+                </span>
+              </button>
+            </div>
+
             <div className="flex min-w-0 flex-col gap-2.5 sm:flex-row sm:items-center">
               <select
                 value={selectedPort}
@@ -1240,11 +1308,14 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                 {!status || status.ports.length === 0 ? (
                   <option value="">Tidak ada port USB terdeteksi</option>
                 ) : (
-                  status.ports.map((p) => (
-                    <option key={p.device} value={p.device}>
-                      {p.device} — {p.description} {p.is_likely_esp32 ? "★" : ""}
-                    </option>
-                  ))
+                  status.ports.map((p) => {
+                    const nodeTag = formatNodeTag(portNodeMap[p.device]);
+                    return (
+                      <option key={p.device} value={p.device}>
+                        {p.device} — {nodeTag} ({p.description})
+                      </option>
+                    );
+                  })
                 )}
               </select>
               <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0">
@@ -1267,13 +1338,37 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               </div>
             </div>
 
+            {isPortMismatched && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <span>
+                    <strong>Port USB terbalik!</strong>{" "}
+                    <span className="font-mono font-bold">{selectedPort}</span> terdeteksi sebagai{" "}
+                    <strong>{formatNodeTag(selectedPortNode)}</strong>, bukan{" "}
+                    <strong>{formatNodeTag(expectedNodeForTarget)}</strong>.
+                  </span>
+                </div>
+                {matchedPortForTarget && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPort(matchedPortForTarget)}
+                    className="shrink-0 rounded-lg bg-red-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-red-700"
+                  >
+                    Pindah ke {matchedPortForTarget}
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="grid min-w-0 gap-3 md:grid-cols-2">
               {(status?.targets || []).map((t) => {
                 const active = selectedTarget === t.id;
+                const detectedPort = t.id === "esp32_1_water_dosing" ? esp1Port : esp2Port;
                 return (
                   <div
                     key={t.id}
-                    onClick={() => setSelectedTarget(t.id)}
+                    onClick={() => handleSelectTarget(t.id)}
                     className={`min-w-0 cursor-pointer overflow-hidden rounded-xl border p-4 transition ${
                       active
                         ? "border-teal-600 bg-teal-50/60 ring-2 ring-teal-200"
@@ -1281,7 +1376,15 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                     }`}
                   >
                     <div className="flex min-w-0 items-start justify-between gap-2">
-                      <div className="min-w-0 text-xs font-bold text-slate-900">{t.name}</div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">{t.name}</div>
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          Port USB:{" "}
+                          <span className="font-mono font-semibold text-teal-800">
+                            {detectedPort || "Belum terdeteksi"}
+                          </span>
+                        </div>
+                      </div>
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
                           t.binary ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
@@ -1341,7 +1444,11 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300 sm:w-auto"
                 >
                   <Download className="h-4 w-4" />
-                  {isRunning ? "Menginstall..." : "Install Firmware ke ESP32"}
+                  {isRunning
+                    ? "Menginstall..."
+                    : selectedPort
+                    ? `Install ${expectedNodeForTarget === "esp32_1" ? "ESP32 #1" : "ESP32 #2"} ke ${selectedPort}`
+                    : "Install Firmware ke ESP32"}
                 </button>
               </div>
             </div>
