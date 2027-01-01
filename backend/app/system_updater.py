@@ -459,6 +459,19 @@ class SystemUpdateManager:
                 fallback_sh = BASE_DIR / "deploy" / "raspberry-pi" / "wifi-hotspot-fallback.sh"
                 if fallback_svc.is_file() and fallback_sh.is_file():
                     try:
+                        # Pastikan dnsmasq tersedia di /usr/sbin/dnsmasq agar DHCP Hotspot pasti berjalan
+                        subprocess.run(
+                            [
+                                "sudo",
+                                "-n",
+                                "bash",
+                                "-c",
+                                "if [ ! -x /usr/sbin/dnsmasq ] && ! command -v dnsmasq >/dev/null 2>&1; then "
+                                "apt-get update -qq && apt-get install -y -qq dnsmasq-base; fi",
+                            ],
+                            capture_output=True,
+                            timeout=60.0,
+                        )
                         svc_content = fallback_svc.read_text(encoding="utf-8").replace("__REPO_DIR__", str(BASE_DIR))
                         subprocess.run(["chmod", "+x", str(fallback_sh)], capture_output=True, timeout=5.0)
                         subprocess.run(

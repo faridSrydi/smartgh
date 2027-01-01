@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Smart Greenhouse — Auto-Hotspot Fallback Daemon untuk Raspberry Pi 5 (NetworkManager)
-# Jika:
-#   1. Tidak ada Wi-Fi dikenal / di luar jangkauan, ATAU
-#   2. Wi-Fi terhubung tapi internet/router macet selama ~80 detik (4x cek gagal berturut-turut)
-# maka Raspberry Pi otomatis menyalakan Hotspot Offline:
-#   SSID     : SmartGreenhouse
-#   Password : smartgh423
-#   Alamat   : https://smartgh.web.id (atau http://10.42.0.1:8000)
-# sekaligus membunyikan buzzer ESP32 #1 sebagai tanda suara Hotspot aktif!
+# Pastikan /usr/sbin dan /sbin selalu ada di PATH (systemd & sudo -n)
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+
+# Smart Greenhouse — Auto-Hotspot Fallback Daemon untuk Raspberry Pi 5 (NetworkManager + dedicated dnsmasq)
+# Mode penggunaan:
+#   wifi-hotspot-fallback.sh                  -> jalankan daemon pemantau Wi-Fi / internet
+#   wifi-hotspot-fallback.sh --start-hotspot  -> aktifkan Hotspot Offline + DHCP/DNS 10.42.0.1 sekarang
+#   wifi-hotspot-fallback.sh --stop-hotspot   -> matikan Hotspot Offline & dnsmasq cadangan
+#   wifi-hotspot-fallback.sh --ensure-dhcp    -> pastikan IP 10.42.0.1 & DHCP aktif jika sedang mode Hotspot
 
 AP_CON_NAME="${AP_CON_NAME:-SmartGreenhouse-AP}"
 AP_SSID="${AP_SSID:-SmartGreenhouse}"
@@ -19,72 +19,19 @@ DOMAIN="${DOMAIN:-smartgh.web.id}"
 IFACE="${IFACE:-wlan0}"
 MAX_NET_FAILS="${MAX_NET_FAILS:-4}"
 
+PID_FILE="/run/smartgh-hotspot-dnsmasq.pid"
+LEASE_FILE="/tmp/smartgh-hotspot.leases"
+LOG_FILE="/tmp/smartgh-hotspot-dnsmasq.log"
+
 NET_FAIL_COUNT=0
 
-ensure_ap_dns_config() {
-  mkdir -p /etc/NetworkManager/dnsmasq-shared.d
-  cat > /etc/NetworkManager/dnsmasq-shared.d/smartgh-hotspot.conf <<EOF
-# Arahkan domain Smart Greenhouse ke IP Hotspot Pi saat mode offline tanpa Wi-Fi
-address=/${DOMAIN}/${AP_IP}
-address=/www.${DOMAIN}/${AP_IP}
-address=/smartgh.local/${AP_IP}
-address=/smartgh/${AP_IP}
-
-# Matikan DNS-over-HTTPS (DoH) & Private Relay agar browser langsung memakai DNS lokal Pi
-address=/use-application-dns.net/
-address=/mask.icloud.com/
-address=/mask-h2.icloud.com/
-local-ttl=5
-EOF
-}
-
-stop_fallback_ap_dnsmasq() {
-  if [[ -f /run/smartgh-hotspot-dnsmasq.pid ]]; then
-    local pid
-    pid="$(cat /run/smartgh-hotspot-dnsmasq.pid 2>/dev/null || true)"
-    if [[ -n "$pid" ]]; then
-      kill "$pid" 2>/dev/null || true
-    fi
-    rm -f /run/smartgh-hotspot-dnsmasq.pid
-  fi
-}
-
-ensure_hotspot_dhcp_alive() {
-  # Pastikan wlan0 benar-benar memiliki IP 10.42.0.1/24
-  if ! ip -4 addr show dev "$IFACE" 2>/dev/null | grep -q "${AP_IP}/"; then
-    echo "[wifi-fallback] IP ${AP_IP} belum terpasang di ${IFACE} — memasang manual..."
-    ip addr replace "${AP_IP}/24" dev "$IFACE" 2>/dev/null || true
-  fi
-
-  # Cek apakah server DHCP (UDP port 67) sudah aktif melayani klien Hotspot
-  if ss -uln 2>/dev/null | grep -qE '[:.]67\s'; then
-    return 0
-  fi
-
-  echo "[wifi-fallback] PERINGATAN: DHCP internal NetworkManager (port 67) tidak aktif! Menyalakan dnsmasq cadangan di ${IFACE}..."
-  systemctl stop dnsmasq 2>/dev/null || true
-  stop_fallback_ap_dnsmasq
-  sleep 1
-  if command -v dnsmasq >/dev/null 2>&1; then
-    dnsmasq \
-      --interface="$IFACE" \
-      --bind-interfaces \
-      --listen-address="$AP_IP" \
-      --except-interface=lo \
-      --dhcp-range=10.42.0.10,10.42.0.200,255.255.255.0,12h \
-      --dhcp-option=option:router,"$AP_IP" \
-      --dhcp-option=option:dns-server,"$AP_IP" \
-      --address="/${DOMAIN}/${AP_IP}" \
-      --address="/www.${DOMAIN}/${AP_IP}" \
-      --address="/smartgh.local/${AP_IP}" \
-      --address="/smartgh/${AP_IP}" \
-      --address="/use-application-dns.net/" \
-      --address="/mask.icloud.com/" \
-      --address="/mask-h2.icloud.com/" \
-      --local-ttl=5 \
-      --no-resolv \
-      --pid-file=/run/smartgh-hotspot-dnsmasq.pid \
-      --dhcp-leasefile=/tmp/smartgh-hotspot.leases || true
+find_dnsmasq() {
+  if [[ -x /usr/sbin/dnsmasq ]]; then
+    echo "/usr/sbin/dnsmasq"
+  elif command -v dnsmasq >/dev/null 2>&1; then
+    command -v dnsmasq
+  else
+    echo ""
   fi
 }
 
@@ -92,20 +39,118 @@ ensure_ap_profile() {
   if ! nmcli -t -f NAME connection show | grep -Fxq "$AP_CON_NAME"; then
     nmcli connection add type wifi ifname "$IFACE" con-name "$AP_CON_NAME" autoconnect no ssid "$AP_SSID" >/dev/null
   fi
+  # Gunakan ipv4.method manual + dnsmasq khusus wlan0 agar DHCP tidak pernah gagal karena bug NM shared/nftables
   nmcli connection modify "$AP_CON_NAME" \
     802-11-wireless.mode ap \
     802-11-wireless.band bg \
     802-11-wireless.ssid "$AP_SSID" \
     802-11-wireless-security.key-mgmt wpa-psk \
     802-11-wireless-security.psk "$AP_PASS" \
-    ipv4.method shared \
+    ipv4.method manual \
     ipv4.addresses "${AP_IP}/24" \
+    ipv4.gateway "" \
+    ipv4.dns "" \
     ipv6.method ignore \
     connection.autoconnect no >/dev/null
 }
 
+stop_hotspot_dnsmasq() {
+  if [[ -f "$PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      sleep 0.3
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+  fi
+  pkill -f "smartgh-hotspot-dnsmasq.pid" 2>/dev/null || true
+}
+
+is_hotspot_dhcp_running() {
+  if [[ -f "$PID_FILE" ]]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  if ss -uln 2>/dev/null | grep -qE '[:.]67[[:space:]]'; then
+    return 0
+  fi
+  return 1
+}
+
+ensure_hotspot_dhcp_alive() {
+  # 1. Pastikan wlan0 benar-benar memiliki IP 10.42.0.1/24
+  if ! ip -4 addr show dev "$IFACE" 2>/dev/null | grep -q "${AP_IP}/"; then
+    echo "[wifi-fallback] Memasang IP ${AP_IP}/24 pada ${IFACE}..."
+    ip addr replace "${AP_IP}/24" dev "$IFACE" 2>/dev/null || true
+  fi
+
+  # 2. Jika DHCP sudah hidup, tidak perlu restart
+  if is_hotspot_dhcp_running; then
+    return 0
+  fi
+
+  local dnsmasq_bin
+  dnsmasq_bin="$(find_dnsmasq)"
+  if [[ -z "$dnsmasq_bin" ]]; then
+    echo "[wifi-fallback] ERROR: binary dnsmasq tidak ditemukan di sistem!"
+    return 1
+  fi
+
+  # Hentikan dnsmasq sistem agar port 53 & 67 bebas untuk Hotspot
+  systemctl stop dnsmasq 2>/dev/null || true
+  stop_hotspot_dnsmasq
+  sleep 0.5
+
+  echo "[wifi-fallback] Menyalakan dedicated dnsmasq (DHCP 10.42.0.10-200 + DNS lokal) di ${IFACE}..."
+  if "$dnsmasq_bin" \
+    --conf-file=/dev/null \
+    --no-hosts \
+    --no-resolv \
+    --interface="$IFACE" \
+    --bind-interfaces \
+    --except-interface=lo \
+    --dhcp-authoritative \
+    --dhcp-range=10.42.0.10,10.42.0.200,255.255.255.0,12h \
+    --dhcp-option=option:router,"$AP_IP" \
+    --dhcp-option=option:dns-server,"$AP_IP" \
+    --address="/${DOMAIN}/${AP_IP}" \
+    --address="/www.${DOMAIN}/${AP_IP}" \
+    --address="/smartgh.local/${AP_IP}" \
+    --address="/smartgh/${AP_IP}" \
+    --address="/use-application-dns.net/" \
+    --address="/mask.icloud.com/" \
+    --address="/mask-h2.icloud.com/" \
+    --local-ttl=5 \
+    --pid-file="$PID_FILE" \
+    --dhcp-leasefile="$LEASE_FILE" \
+    --log-facility="$LOG_FILE"; then
+    echo "[wifi-fallback] DHCP + DNS Hotspot aktif di ${IFACE} (${AP_IP})."
+    return 0
+  fi
+
+  # Fallback darurat: jika port 53 dipakai proses lain, tetap nyalakan DHCP-only (--port=0) agar laptop pasti dapat IP 10.42.0.x!
+  echo "[wifi-fallback] Port 53 sedang terpakai — menyalakan dnsmasq mode DHCP-only (--port=0) di ${IFACE}..."
+  "$dnsmasq_bin" \
+    --conf-file=/dev/null \
+    --no-hosts \
+    --port=0 \
+    --interface="$IFACE" \
+    --bind-interfaces \
+    --except-interface=lo \
+    --dhcp-authoritative \
+    --dhcp-range=10.42.0.10,10.42.0.200,255.255.255.0,12h \
+    --dhcp-option=option:router,"$AP_IP" \
+    --pid-file="$PID_FILE" \
+    --dhcp-leasefile="$LEASE_FILE" \
+    --log-facility="$LOG_FILE" || true
+}
+
 notify_hotspot_buzzer() {
-  # Panggil hook lokal FastAPI agar ESP32 #1 membunyikan nada Hotspot Aktif & menampilkan info di LCD
   for _ in 1 2 3; do
     if curl -fsS -m 4 -X POST "http://127.0.0.1:8000/api/system/hotspot-notify" >/dev/null 2>&1; then
       echo "[wifi-fallback] Notifikasi buzzer Hotspot terkirim ke ESP32 #1."
@@ -117,7 +162,6 @@ notify_hotspot_buzzer() {
 }
 
 check_internet_alive() {
-  # Cek cepat ke Cloudflare edge (1.1.1.1) — ringan & tidak tergantung DNS lokal
   if curl -fsS -m 4 "https://1.1.1.1/cdn-cgi/trace" >/dev/null 2>&1; then
     return 0
   fi
@@ -128,26 +172,30 @@ check_internet_alive() {
 }
 
 start_hotspot() {
+  local send_buzzer="${1:-1}"
   echo "[wifi-fallback] Mengaktifkan Hotspot Offline '${AP_SSID}' (${AP_IP})..."
-  ensure_ap_dns_config
   ensure_ap_profile
-  # Hentikan dnsmasq sistem & cadangan agar port 53/67 benar-benar bebas sebelum AP menyala
   systemctl stop dnsmasq 2>/dev/null || true
-  stop_fallback_ap_dnsmasq
-  sleep 1
+  stop_hotspot_dnsmasq
   nmcli connection down "$AP_CON_NAME" >/dev/null 2>&1 || true
   nmcli connection up "$AP_CON_NAME" >/dev/null 2>&1 || true
-  sleep 2
-  # Pastikan IP 10.42.0.1 dan server DHCP (port 67) benar-benar hidup agar laptop/HP selalu dapat IP!
+  sleep 1
   ensure_hotspot_dhcp_alive
   # Pastikan backend & Caddy aktif melayani 10.42.0.1 (port 80/443/8000)
   systemctl start smart-greenhouse-backend.service 2>/dev/null || true
   systemctl start caddy.service 2>/dev/null || true
-  notify_hotspot_buzzer
+  if [[ "$send_buzzer" == "1" ]]; then
+    notify_hotspot_buzzer
+  fi
+}
+
+stop_hotspot() {
+  stop_hotspot_dnsmasq
+  nmcli connection down "$AP_CON_NAME" >/dev/null 2>&1 || true
 }
 
 sync_client_dnsmasq() {
-  stop_fallback_ap_dnsmasq
+  stop_hotspot_dnsmasq
   local current_ip
   current_ip="$(hostname -I | awk '{print $1}')"
   if [[ -n "$current_ip" && "$current_ip" != "$AP_IP" && -f /etc/dnsmasq.d/smartgh.conf ]]; then
@@ -161,11 +209,33 @@ sync_client_dnsmasq() {
   fi
 }
 
-ensure_ap_dns_config
+# Mode CLI sekali jalan (dipanggil dari backend wifi_manager.py)
+case "${1:-}" in
+  --start-hotspot)
+    start_hotspot 0
+    exit 0
+    ;;
+  --stop-hotspot)
+    stop_hotspot
+    exit 0
+    ;;
+  --ensure-dhcp)
+    ensure_hotspot_dhcp_alive
+    exit 0
+    ;;
+esac
+
+# Mode Daemon Pemantau Berkelanjutan
 ensure_ap_profile || true
 
-# Beri jeda awal saat boot agar Raspberry Pi sempat menyambung ke Wi-Fi tersimpan terlebih dahulu
-sleep 22
+# Jika saat daemon start/restart Pi sudah berada di mode Hotspot, langsung pastikan DHCP sehat tanpa tunggu 22 detik!
+INIT_LINE="$(nmcli -t -f DEVICE,STATE,CONNECTION dev status 2>/dev/null | grep "^${IFACE}:" || true)"
+if [[ "$(echo "$INIT_LINE" | cut -d: -f3)" == "$AP_CON_NAME" ]]; then
+  ensure_hotspot_dhcp_alive || true
+else
+  # Beri jeda awal saat boot agar Raspberry Pi sempat menyambung ke Wi-Fi tersimpan terlebih dahulu
+  sleep 22
+fi
 
 while true; do
   if ! command -v nmcli >/dev/null 2>&1; then
@@ -173,20 +243,17 @@ while true; do
     continue
   fi
 
-  # Cek status wlan0 saat ini
   WLAN_LINE="$(nmcli -t -f DEVICE,STATE,CONNECTION dev status 2>/dev/null | grep "^${IFACE}:" || true)"
   WLAN_STATE="$(echo "$WLAN_LINE" | cut -d: -f2)"
   WLAN_CON="$(echo "$WLAN_LINE" | cut -d: -f3)"
 
   if [[ "$WLAN_STATE" == "connected" ]]; then
     if [[ "$WLAN_CON" == "$AP_CON_NAME" ]]; then
-      # Sedang dalam mode Hotspot; pastikan DHCP & IP 10.42.0.1 selalu sehat
-      ensure_hotspot_dhcp_alive
+      ensure_hotspot_dhcp_alive || true
       NET_FAIL_COUNT=0
-      sleep 20
+      sleep 15
       continue
     else
-      # Terhubung ke Wi-Fi normal — pastikan dnsmasq lokal sinkron, lalu cek internet
       sync_client_dnsmasq
       if check_internet_alive; then
         NET_FAIL_COUNT=0
@@ -196,7 +263,7 @@ while true; do
         if [[ "$NET_FAIL_COUNT" -ge "$MAX_NET_FAILS" ]]; then
           echo "[wifi-fallback] Internet macet terlalu lama — beralih ke Hotspot Offline '${AP_SSID}'."
           NET_FAIL_COUNT=0
-          start_hotspot
+          start_hotspot 1
         fi
       fi
       sleep 20
@@ -204,13 +271,11 @@ while true; do
     fi
   fi
 
-  # Jika sedang mencoba menyambung (connecting), beri waktu tambahan
   if [[ "$WLAN_STATE" == connecting* ]]; then
     sleep 10
     continue
   fi
 
-  # Jika ada kabel LAN Ethernet aktif, tidak perlu memaksa hotspot
   ETH_STATE="$(nmcli -t -f DEVICE,STATE dev status 2>/dev/null | grep '^eth0:' | cut -d: -f2 || true)"
   if [[ "$ETH_STATE" == "connected" ]]; then
     NET_FAIL_COUNT=0
@@ -219,7 +284,6 @@ while true; do
     continue
   fi
 
-  # Tidak ada Wi-Fi & tidak ada Ethernet -> coba rescan/autoconnect sebentar, jika tetap kosong nyalakan Hotspot!
   nmcli device wifi rescan ifname "$IFACE" >/dev/null 2>&1 || true
   sleep 8
 
@@ -227,7 +291,7 @@ while true; do
   WLAN_STATE_AFTER="$(echo "$WLAN_LINE_AFTER" | cut -d: -f2)"
   if [[ "$WLAN_STATE_AFTER" != "connected" && "$WLAN_STATE_AFTER" != connecting* ]]; then
     NET_FAIL_COUNT=0
-    start_hotspot
+    start_hotspot 1
   fi
 
   sleep 20
