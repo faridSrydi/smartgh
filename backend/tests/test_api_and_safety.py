@@ -331,32 +331,73 @@ def test_lca_eei_before_after_and_dss_endpoints(tmp_path: Path):
         assert active["total_cost_idr"] > 0
         assert active["total_nutrient_ml"] > 0
         assert active["eei_score"] > 0
+        # 4 Indikator Inti Proposal Bab E.1 (FU1) + FU2 + Target + Sensitivitas + Proyeksi + Validasi
+        assert active["gwp_fu"] > 0
+        assert active["energy_intensity_kwh_per_kg"] > 0
+        assert active["water_intensity_m3_per_kg"] > 0
+        assert active["energy_cost_idr_per_kg"] > 0
+        assert active["fu2"]["gwp_kg_co2e_m2_year"] > 0
+        assert active["targets"]["gwp_target"] == 6.0
+        assert active["targets"]["overall_status"] == "memenuhi"
+        assert active["sensitivity"]["gwp_change_if_elec_minus_10pct"] < 0
+        assert active["projection"]["projected_gwp_fu"] >= active["gwp_fu"]
+        assert active["validation"]["deviation_pct"] is not None
+        assert active["validation"]["within_tolerance"] is True
+
         assert data["before_after"] is not None
-        assert len(data["before_after"]["metrics"]) == 5
+        assert len(data["before_after"]["metrics"]) == 9
+        ba_keys = {m["key"] for m in data["before_after"]["metrics"]}
+        assert {"gwp_fu", "energy_intensity_kwh_per_kg", "water_intensity_m3_per_kg", "energy_cost_idr_per_kg"} <= ba_keys
         assert len(data["recommendations"]) >= 1
+
+        # Test What-If simulation endpoint (Proposal Bab E.2 & E.3)
+        wif = client.post(
+            "/api/lca/what-if",
+            json={
+                "cycle_id": "sim_cycle_after_01",
+                "energy_change_pct": -20,
+                "nutrient_change_pct": -10,
+                "water_change_pct": 0,
+                "yield_change_pct": 15,
+            },
+        )
+        assert wif.status_code == 200
+        wif_body = wif.json()
+        assert wif_body["scenario"]["gwp_fu"] < wif_body["baseline"]["gwp_fu"]
+        assert wif_body["scenario"]["energy_intensity_kwh_per_kg"] < wif_body["baseline"]["energy_intensity_kwh_per_kg"]
+        assert wif_body["scenario"]["eei_score"] > wif_body["baseline"]["eei_score"]
 
         # Update harvest yield & verify EEI recalculates
         upd = client.put(
             "/api/lca/cycles/sim_cycle_after_01",
-            json={"harvest_yield_kg": 3.0},
+            json={"harvest_yield_kg": 3.0, "unit_name": "Greenhouse Unit 2", "greenhouse_area_m2": 18.0},
         )
         assert upd.status_code == 200
         res2 = client.get("/api/lca/summary").json()
         assert res2["active_cycle"]["harvest_yield_kg"] == 3.0
+        assert res2["active_cycle"]["unit_name"] == "Greenhouse Unit 2"
+        assert res2["active_cycle"]["fu2"]["area_m2"] == 18.0
         assert res2["active_cycle"]["eei_score"] > active["eei_score"]
 
-        # Update LCA emission factor
+        # Update LCA emission factor & target thresholds
         f_res = client.put(
             "/api/lca/factors",
-            json={"electricity_ef_kg_co2e_kwh": 0.90},
+            json={"electricity_ef_kg_co2e_kwh": 0.90, "gwp_target_kg_co2e_per_kg": 5.5, "energy_target_kwh_per_kg": 6.0},
         )
         assert f_res.status_code == 200
         assert f_res.json()["electricity_ef_kg_co2e_kwh"] == 0.90
+        assert f_res.json()["gwp_target_kg_co2e_per_kg"] == 5.5
 
         # Export LCA CSV in Simulasi
         csv_res = client.get("/api/export/lca_summary.csv")
         assert csv_res.status_code == 200
         assert "eei_score" in csv_res.text
+        assert "gwp_fu_kg_co2e_per_kg" in csv_res.text
+        assert "energy_intensity_kwh_per_kg" in csv_res.text
+        assert "water_intensity_m3_per_kg" in csv_res.text
+        assert "energy_cost_idr_per_kg" in csv_res.text
+        assert "fu2_gwp_kg_co2e_m2_year" in csv_res.text
+        assert "validation_deviation_pct" in csv_res.text
         assert "sim_cycle_before_01" in csv_res.text
         assert "sim_cycle_after_01" in csv_res.text
 

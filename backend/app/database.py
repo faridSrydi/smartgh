@@ -204,6 +204,9 @@ class Database:
                     ph_down_ef_kg_co2e_l REAL NOT NULL DEFAULT 1.20,
                     water_price_idr_l REAL NOT NULL DEFAULT 10.0,
                     water_ef_kg_co2e_m3 REAL NOT NULL DEFAULT 0.34,
+                    gwp_target_kg_co2e_per_kg REAL NOT NULL DEFAULT 6.0,
+                    energy_target_kwh_per_kg REAL NOT NULL DEFAULT 6.5,
+                    water_target_m3_per_kg REAL NOT NULL DEFAULT 0.025,
                     reference_note TEXT DEFAULT 'Faktor emisi default (dapat disesuaikan dengan referensi LCI KESDM/IPCC/Ecoinvent penelitian).',
                     updated_at TEXT NOT NULL
                 );
@@ -211,11 +214,15 @@ class Database:
                 CREATE TABLE IF NOT EXISTS cultivation_cycles (
                     cycle_id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
+                    unit_name TEXT NOT NULL DEFAULT 'Greenhouse Unit 1',
                     phase_type TEXT NOT NULL DEFAULT 'after',
                     profile_id TEXT NOT NULL DEFAULT '',
                     started_at TEXT NOT NULL,
                     ended_at TEXT,
                     is_active INTEGER NOT NULL DEFAULT 0,
+                    greenhouse_area_m2 REAL NOT NULL DEFAULT 12.0,
+                    cycle_duration_days INTEGER NOT NULL DEFAULT 30,
+                    elapsed_days REAL NOT NULL DEFAULT 0.0,
                     harvest_yield_kg REAL NOT NULL DEFAULT 0.0,
                     harvest_price_per_kg REAL NOT NULL DEFAULT 25000.0,
                     manual_energy_kwh REAL NOT NULL DEFAULT 0.0,
@@ -225,6 +232,7 @@ class Database:
                     manual_ph_down_ml REAL NOT NULL DEFAULT 0.0,
                     fixed_cost_idr REAL NOT NULL DEFAULT 15000.0,
                     fixed_emission_kg_co2e REAL NOT NULL DEFAULT 0.45,
+                    manual_gwp_check REAL,
                     notes TEXT DEFAULT '',
                     updated_at TEXT NOT NULL,
                     is_simulation INTEGER NOT NULL DEFAULT 0
@@ -236,6 +244,27 @@ class Database:
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if "is_simulation" not in cols:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN is_simulation INTEGER NOT NULL DEFAULT 0")
+
+            # Idempotent migration for proposal LCA target thresholds & FU2/predictive/validation fields
+            lca_cols = {r["name"] for r in conn.execute("PRAGMA table_info(lca_factors)").fetchall()}
+            if "gwp_target_kg_co2e_per_kg" not in lca_cols:
+                conn.execute("ALTER TABLE lca_factors ADD COLUMN gwp_target_kg_co2e_per_kg REAL NOT NULL DEFAULT 6.0")
+            if "energy_target_kwh_per_kg" not in lca_cols:
+                conn.execute("ALTER TABLE lca_factors ADD COLUMN energy_target_kwh_per_kg REAL NOT NULL DEFAULT 6.5")
+            if "water_target_m3_per_kg" not in lca_cols:
+                conn.execute("ALTER TABLE lca_factors ADD COLUMN water_target_m3_per_kg REAL NOT NULL DEFAULT 0.025")
+
+            cycle_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cultivation_cycles)").fetchall()}
+            if "unit_name" not in cycle_cols:
+                conn.execute("ALTER TABLE cultivation_cycles ADD COLUMN unit_name TEXT NOT NULL DEFAULT 'Greenhouse Unit 1'")
+            if "greenhouse_area_m2" not in cycle_cols:
+                conn.execute("ALTER TABLE cultivation_cycles ADD COLUMN greenhouse_area_m2 REAL NOT NULL DEFAULT 12.0")
+            if "cycle_duration_days" not in cycle_cols:
+                conn.execute("ALTER TABLE cultivation_cycles ADD COLUMN cycle_duration_days INTEGER NOT NULL DEFAULT 30")
+            if "elapsed_days" not in cycle_cols:
+                conn.execute("ALTER TABLE cultivation_cycles ADD COLUMN elapsed_days REAL NOT NULL DEFAULT 0.0")
+            if "manual_gwp_check" not in cycle_cols:
+                conn.execute("ALTER TABLE cultivation_cycles ADD COLUMN manual_gwp_check REAL")
 
     def _seed_defaults(self) -> None:
         now = utc_now_iso()
@@ -389,8 +418,10 @@ class Database:
                     id, electricity_tariff_idr_kwh, electricity_ef_kg_co2e_kwh,
                     nutrient_a_price_idr_ml, nutrient_b_price_idr_ml, ph_down_price_idr_ml,
                     nutrient_ef_kg_co2e_l, ph_down_ef_kg_co2e_l,
-                    water_price_idr_l, water_ef_kg_co2e_m3, reference_note, updated_at
-                ) VALUES (1, 1444.7, 0.85, 35.0, 35.0, 50.0, 1.85, 1.20, 10.0, 0.34, ?, ?)
+                    water_price_idr_l, water_ef_kg_co2e_m3,
+                    gwp_target_kg_co2e_per_kg, energy_target_kwh_per_kg, water_target_m3_per_kg,
+                    reference_note, updated_at
+                ) VALUES (1, 1444.7, 0.85, 35.0, 35.0, 50.0, 1.85, 1.20, 10.0, 0.34, 6.0, 6.5, 0.025, ?, ?)
                 """,
                 (
                     "Faktor emisi & tarif default (dapat diubah sesuai data LCI/PLN/IPCC penelitian BIMA 2026).",
@@ -407,21 +438,26 @@ class Database:
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO cultivation_cycles (
-                        cycle_id, name, phase_type, profile_id, started_at, ended_at, is_active,
+                        cycle_id, name, unit_name, phase_type, profile_id, started_at, ended_at, is_active,
+                        greenhouse_area_m2, cycle_duration_days, elapsed_days,
                         harvest_yield_kg, harvest_price_per_kg,
                         manual_energy_kwh, manual_water_l,
                         manual_nutrient_a_ml, manual_nutrient_b_ml, manual_ph_down_ml,
-                        fixed_cost_idr, fixed_emission_kg_co2e, notes, updated_at, is_simulation
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                        fixed_cost_idr, fixed_emission_kg_co2e, manual_gwp_check, notes, updated_at, is_simulation
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                     """,
                     (
                         "sim_cycle_before_01",
                         "Siklus Before — Konvensional (Simulasi)",
+                        "Greenhouse Unit 1",
                         "before",
                         "sim_pakcoy",
                         now,
                         now,
                         0,
+                        12.0,
+                        30,
+                        30.0,
                         1.80,
                         25000.0,
                         18.5,
@@ -431,6 +467,7 @@ class Database:
                         40.0,
                         18000.0,
                         0.60,
+                        9.62,
                         "Data contoh simulasi baseline sebelum penerapan DSS berbasis LCA.",
                         now,
                     ),
@@ -438,21 +475,26 @@ class Database:
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO cultivation_cycles (
-                        cycle_id, name, phase_type, profile_id, started_at, ended_at, is_active,
+                        cycle_id, name, unit_name, phase_type, profile_id, started_at, ended_at, is_active,
+                        greenhouse_area_m2, cycle_duration_days, elapsed_days,
                         harvest_yield_kg, harvest_price_per_kg,
                         manual_energy_kwh, manual_water_l,
                         manual_nutrient_a_ml, manual_nutrient_b_ml, manual_ph_down_ml,
-                        fixed_cost_idr, fixed_emission_kg_co2e, notes, updated_at, is_simulation
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                        fixed_cost_idr, fixed_emission_kg_co2e, manual_gwp_check, notes, updated_at, is_simulation
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                     """,
                     (
                         "sim_cycle_after_01",
                         "Siklus After — Smart Greenhouse + DSS (Simulasi)",
+                        "Greenhouse Unit 1",
                         "after",
                         "sim_pakcoy",
                         now,
                         None,
                         1,
+                        12.0,
+                        30,
+                        22.0,
                         2.35,
                         25000.0,
                         12.0,
@@ -462,6 +504,7 @@ class Database:
                         25.0,
                         15000.0,
                         0.45,
+                        4.85,
                         "Data contoh simulasi setelah penerapan DSS berbasis LCA.",
                         now,
                     ),
@@ -1136,6 +1179,9 @@ class Database:
                     ph_down_ef_kg_co2e_l = ?,
                     water_price_idr_l = ?,
                     water_ef_kg_co2e_m3 = ?,
+                    gwp_target_kg_co2e_per_kg = ?,
+                    energy_target_kwh_per_kg = ?,
+                    water_target_m3_per_kg = ?,
                     reference_note = ?,
                     updated_at = ?
                 WHERE id = 1
@@ -1150,6 +1196,9 @@ class Database:
                     float(merged["ph_down_ef_kg_co2e_l"]),
                     float(merged["water_price_idr_l"]),
                     float(merged["water_ef_kg_co2e_m3"]),
+                    float(merged.get("gwp_target_kg_co2e_per_kg", 6.0)),
+                    float(merged.get("energy_target_kwh_per_kg", 6.5)),
+                    float(merged.get("water_target_m3_per_kg", 0.025)),
                     str(merged.get("reference_note", "")),
                     now,
                 ),
@@ -1188,23 +1237,29 @@ class Database:
                 (sim_flag,),
             ).fetchone()["cnt"]
             initial_active = 1 if has_active == 0 else 0
+            manual_gwp = data.get("manual_gwp_check")
             conn.execute(
                 """
                 INSERT INTO cultivation_cycles (
-                    cycle_id, name, phase_type, profile_id, started_at, ended_at, is_active,
+                    cycle_id, name, unit_name, phase_type, profile_id, started_at, ended_at, is_active,
+                    greenhouse_area_m2, cycle_duration_days, elapsed_days,
                     harvest_yield_kg, harvest_price_per_kg,
                     manual_energy_kwh, manual_water_l,
                     manual_nutrient_a_ml, manual_nutrient_b_ml, manual_ph_down_ml,
-                    fixed_cost_idr, fixed_emission_kg_co2e, notes, updated_at, is_simulation
-                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    fixed_cost_idr, fixed_emission_kg_co2e, manual_gwp_check, notes, updated_at, is_simulation
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["cycle_id"],
                     data["name"],
+                    str(data.get("unit_name") or "Greenhouse Unit 1"),
                     data.get("phase_type", "after"),
                     data.get("profile_id", ""),
                     now,
                     initial_active,
+                    float(data.get("greenhouse_area_m2", 12.0)),
+                    int(data.get("cycle_duration_days", 30)),
+                    float(data.get("elapsed_days", 0.0)),
                     float(data.get("harvest_yield_kg", 0.0)),
                     float(data.get("harvest_price_per_kg", 25000.0)),
                     float(data.get("manual_energy_kwh", 0.0)),
@@ -1214,6 +1269,7 @@ class Database:
                     float(data.get("manual_ph_down_ml", 0.0)),
                     float(data.get("fixed_cost_idr", 15000.0)),
                     float(data.get("fixed_emission_kg_co2e", 0.45)),
+                    float(manual_gwp) if manual_gwp is not None else None,
                     data.get("notes", ""),
                     now,
                     sim_flag,
@@ -1227,19 +1283,27 @@ class Database:
             return None
         merged = {**existing, **updates}
         now = utc_now_iso()
+        manual_gwp = merged.get("manual_gwp_check")
         with self.connect() as conn:
             conn.execute(
                 """
                 UPDATE cultivation_cycles
-                SET name = ?, phase_type = ?, harvest_yield_kg = ?, harvest_price_per_kg = ?,
+                SET name = ?, unit_name = ?, phase_type = ?,
+                    greenhouse_area_m2 = ?, cycle_duration_days = ?, elapsed_days = ?,
+                    harvest_yield_kg = ?, harvest_price_per_kg = ?,
                     manual_energy_kwh = ?, manual_water_l = ?,
                     manual_nutrient_a_ml = ?, manual_nutrient_b_ml = ?, manual_ph_down_ml = ?,
-                    fixed_cost_idr = ?, fixed_emission_kg_co2e = ?, notes = ?, updated_at = ?
+                    fixed_cost_idr = ?, fixed_emission_kg_co2e = ?, manual_gwp_check = ?,
+                    notes = ?, updated_at = ?
                 WHERE cycle_id = ?
                 """,
                 (
                     merged["name"],
+                    str(merged.get("unit_name") or "Greenhouse Unit 1"),
                     merged["phase_type"],
+                    float(merged.get("greenhouse_area_m2", 12.0)),
+                    int(merged.get("cycle_duration_days", 30)),
+                    float(merged.get("elapsed_days", 0.0)),
                     float(merged["harvest_yield_kg"]),
                     float(merged["harvest_price_per_kg"]),
                     float(merged["manual_energy_kwh"]),
@@ -1249,6 +1313,7 @@ class Database:
                     float(merged["manual_ph_down_ml"]),
                     float(merged["fixed_cost_idr"]),
                     float(merged["fixed_emission_kg_co2e"]),
+                    float(manual_gwp) if manual_gwp is not None else None,
                     str(merged.get("notes", "")),
                     now,
                     cycle_id,

@@ -242,6 +242,9 @@ export interface LcaFactors {
   ph_down_ef_kg_co2e_l: number;
   water_price_idr_l: number;
   water_ef_kg_co2e_m3: number;
+  gwp_target_kg_co2e_per_kg: number;
+  energy_target_kwh_per_kg: number;
+  water_target_m3_per_kg: number;
   reference_note: string;
   updated_at?: string;
 }
@@ -249,9 +252,13 @@ export interface LcaFactors {
 export interface RawCultivationCycle {
   cycle_id: string;
   name: string;
+  unit_name: string;
   phase_type: "before" | "after";
   profile_id: string;
   is_active: boolean;
+  greenhouse_area_m2: number;
+  cycle_duration_days: number;
+  elapsed_days: number;
   harvest_yield_kg: number;
   harvest_price_per_kg: number;
   manual_energy_kwh: number;
@@ -261,16 +268,117 @@ export interface RawCultivationCycle {
   manual_ph_down_ml: number;
   fixed_cost_idr: number;
   fixed_emission_kg_co2e: number;
+  manual_gwp_check: number | null;
   notes: string;
+}
+
+export interface LcaFu2Metrics {
+  area_m2: number;
+  cycle_duration_days: number;
+  cycles_per_year: number;
+  gwp_kg_co2e_m2_year: number;
+  energy_kwh_m2_year: number;
+  water_m3_m2_year: number;
+  yield_kg_m2_year: number;
+}
+
+export interface LcaTargetCompliance {
+  gwp_target: number;
+  energy_target: number;
+  water_target: number;
+  gwp_ok: boolean | null;
+  energy_ok: boolean | null;
+  water_ok: boolean | null;
+  gwp_gap_pct: number | null;
+  energy_gap_pct: number | null;
+  water_gap_pct: number | null;
+  overall_status: "memenuhi" | "melebihi" | "belum_panen";
+}
+
+export interface LcaSensitivity {
+  gwp_change_if_elec_minus_10pct: number;
+  gwp_change_if_nut_minus_10pct: number;
+  gwp_change_if_yield_plus_10pct: number;
+  energy_change_if_elec_minus_10pct: number;
+  energy_change_if_yield_plus_10pct: number;
+  top_lever: string;
+}
+
+export interface LcaProjection {
+  elapsed_days: number;
+  cycle_duration_days: number;
+  remaining_days: number;
+  progress_pct: number;
+  method_label: string;
+  projected_energy_kwh: number;
+  projected_emission_kg_co2e: number;
+  projected_gwp_fu: number;
+  projected_energy_intensity_kwh_per_kg: number;
+  projected_energy_cost_idr_per_kg: number;
+  projected_eei_score: number;
+  will_exceed_gwp_target: boolean;
+  will_exceed_energy_target: boolean;
+}
+
+export interface LcaValidation {
+  manual_gwp_check: number | null;
+  dss_gwp_fu: number;
+  deviation_pct: number | null;
+  within_tolerance: boolean | null;
+  strict_pass: boolean | null;
+  status: "sangat_akurat" | "memenuhi" | "perlu_periksa" | "belum_diisi";
+}
+
+export interface LcaWhatIfResponse {
+  cycle_id: string;
+  cycle_name: string;
+  adjustments: {
+    energy_change_pct: number;
+    nutrient_change_pct: number;
+    water_change_pct: number;
+    yield_change_pct: number;
+  };
+  baseline: {
+    gwp_fu: number;
+    energy_intensity_kwh_per_kg: number;
+    water_intensity_m3_per_kg: number;
+    energy_cost_idr_per_kg: number;
+    total_cost_idr: number;
+    total_emission_kg_co2e: number;
+    eei_score: number;
+    targets: LcaTargetCompliance;
+  };
+  scenario: {
+    gwp_fu: number;
+    energy_intensity_kwh_per_kg: number;
+    water_intensity_m3_per_kg: number;
+    energy_cost_idr_per_kg: number;
+    total_cost_idr: number;
+    total_emission_kg_co2e: number;
+    eei_score: number;
+    targets: LcaTargetCompliance;
+  };
+  deltas_pct: {
+    gwp_fu: number | null;
+    energy_intensity_kwh_per_kg: number | null;
+    water_intensity_m3_per_kg: number | null;
+    energy_cost_idr_per_kg: number | null;
+    total_cost_idr: number | null;
+    eei_score: number | null;
+  };
 }
 
 export interface EvaluatedCycle {
   cycle_id: string;
   name: string;
+  unit_name: string;
   phase_type: "before" | "after";
   is_active: boolean;
   includes_live_iot: boolean;
   notes: string;
+  greenhouse_area_m2: number;
+  cycle_duration_days: number;
+  elapsed_days: number;
   harvest_yield_kg: number;
   harvest_price_per_kg: number;
   economic_value_idr: number;
@@ -282,9 +390,20 @@ export interface EvaluatedCycle {
   eei_idr_per_kg_co2e: number;
   eei_yield_per_co2e: number;
   eei_category: string;
+  gwp_fu: number;
+  carbon_intensity_kg_co2e_per_kg: number;
+  energy_intensity_kwh_per_kg: number;
+  water_intensity_m3_per_kg: number;
+  energy_cost_idr_per_kg: number;
+  fu2: LcaFu2Metrics;
+  targets: LcaTargetCompliance;
+  sensitivity: LcaSensitivity;
+  projection: LcaProjection;
+  validation: LcaValidation;
   lci: {
     energy_kwh: number;
     water_l: number;
+    water_m3: number;
     nutrient_a_ml: number;
     nutrient_b_ml: number;
     ph_down_ml: number;
@@ -302,7 +421,6 @@ export interface EvaluatedCycle {
     fixed: number;
     total: number;
   };
-  carbon_intensity_kg_co2e_per_kg: number;
   bc_ratio: number;
 }
 

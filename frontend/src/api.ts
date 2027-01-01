@@ -9,6 +9,7 @@ import type {
   FirmwareStatusResponse,
   LcaDssSummary,
   LcaFactors,
+  LcaWhatIfResponse,
   OperatorNoteRow,
   PiWifiNetwork,
   PiWifiStatusResponse,
@@ -283,6 +284,17 @@ export const api = {
   activateCycle: (cycleId: string) =>
     request<RawCultivationCycle>(`/api/lca/cycles/${cycleId}/activate`, {
       method: "POST",
+    }),
+  runLcaWhatIf: (payload: {
+    cycle_id?: string | null;
+    energy_change_pct: number;
+    nutrient_change_pct: number;
+    water_change_pct: number;
+    yield_change_pct: number;
+  }) =>
+    request<LcaWhatIfResponse>("/api/lca/what-if", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   // Web ESP32 Firmware Flasher

@@ -127,14 +127,21 @@ class LcaFactorsUpdate(BaseModel):
     ph_down_ef_kg_co2e_l: Optional[float] = Field(default=None, ge=0.0, le=50.0)
     water_price_idr_l: Optional[float] = Field(default=None, ge=0.0, le=1000.0)
     water_ef_kg_co2e_m3: Optional[float] = Field(default=None, ge=0.0, le=20.0)
+    gwp_target_kg_co2e_per_kg: Optional[float] = Field(default=None, ge=0.1, le=500.0)
+    energy_target_kwh_per_kg: Optional[float] = Field(default=None, ge=0.1, le=500.0)
+    water_target_m3_per_kg: Optional[float] = Field(default=None, ge=0.001, le=50.0)
     reference_note: Optional[str] = Field(default=None, max_length=500)
 
 
 class CultivationCycleCreate(BaseModel):
     cycle_id: str = Field(..., pattern=r"^[a-z0-9_-]{3,48}$")
     name: str = Field(..., min_length=2, max_length=120)
+    unit_name: str = Field(default="Greenhouse Unit 1", min_length=1, max_length=80)
     phase_type: Literal["before", "after"] = "after"
     profile_id: str = Field(default="", max_length=48)
+    greenhouse_area_m2: float = Field(default=12.0, gt=0.0, le=100000.0)
+    cycle_duration_days: int = Field(default=30, ge=1, le=365)
+    elapsed_days: float = Field(default=0.0, ge=0.0, le=365.0)
     harvest_yield_kg: float = Field(default=0.0, ge=0.0, le=10000.0)
     harvest_price_per_kg: float = Field(default=25000.0, ge=0.0, le=1000000.0)
     manual_energy_kwh: float = Field(default=0.0, ge=0.0, le=100000.0)
@@ -144,12 +151,17 @@ class CultivationCycleCreate(BaseModel):
     manual_ph_down_ml: float = Field(default=0.0, ge=0.0, le=1000000.0)
     fixed_cost_idr: float = Field(default=15000.0, ge=0.0, le=100000000.0)
     fixed_emission_kg_co2e: float = Field(default=0.45, ge=0.0, le=10000.0)
+    manual_gwp_check: Optional[float] = Field(default=None, ge=0.0, le=1000.0)
     notes: str = Field(default="", max_length=500)
 
 
 class CultivationCycleUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    unit_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     phase_type: Optional[Literal["before", "after"]] = None
+    greenhouse_area_m2: Optional[float] = Field(default=None, gt=0.0, le=100000.0)
+    cycle_duration_days: Optional[int] = Field(default=None, ge=1, le=365)
+    elapsed_days: Optional[float] = Field(default=None, ge=0.0, le=365.0)
     harvest_yield_kg: Optional[float] = Field(default=None, ge=0.0, le=10000.0)
     harvest_price_per_kg: Optional[float] = Field(default=None, ge=0.0, le=1000000.0)
     manual_energy_kwh: Optional[float] = Field(default=None, ge=0.0, le=100000.0)
@@ -159,7 +171,16 @@ class CultivationCycleUpdate(BaseModel):
     manual_ph_down_ml: Optional[float] = Field(default=None, ge=0.0, le=1000000.0)
     fixed_cost_idr: Optional[float] = Field(default=None, ge=0.0, le=100000000.0)
     fixed_emission_kg_co2e: Optional[float] = Field(default=None, ge=0.0, le=10000.0)
+    manual_gwp_check: Optional[float] = Field(default=None, ge=0.0, le=1000.0)
     notes: Optional[str] = Field(default=None, max_length=500)
+
+
+class LcaWhatIfRequest(BaseModel):
+    cycle_id: Optional[str] = Field(default=None, max_length=48)
+    energy_change_pct: float = Field(default=0.0, ge=-80.0, le=100.0)
+    nutrient_change_pct: float = Field(default=0.0, ge=-80.0, le=100.0)
+    water_change_pct: float = Field(default=0.0, ge=-80.0, le=100.0)
+    yield_change_pct: float = Field(default=0.0, ge=-50.0, le=150.0)
 
 
 class FirmwareProbeRequest(BaseModel):

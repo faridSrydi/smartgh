@@ -38,7 +38,7 @@ from .firmware_flasher import (
     list_serial_ports,
     save_uploaded_binary,
 )
-from .lca_dss import build_lca_dss_payload
+from .lca_dss import build_lca_dss_payload, simulate_what_if
 from .mqtt_service import MqttService
 from .safety import get_interlock_summary, validate_dosing_request
 from .schemas import (
@@ -52,6 +52,7 @@ from .schemas import (
     FirmwareFlashRequest,
     FirmwareProbeRequest,
     LcaFactorsUpdate,
+    LcaWhatIfRequest,
     LoginRequest,
     ManualDoseRequest,
     OperatorNoteCreate,
@@ -754,6 +755,31 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             raise HTTPException(status_code=404, detail="Siklus budidaya tidak ditemukan")
         return updated
 
+    @app.post("/api/lca/what-if")
+    def lca_what_if(req: LcaWhatIfRequest):
+        is_sim = state.is_simulation_active()
+        factors = db.get_lca_factors()
+        iot_totals = db.get_iot_lci_totals(is_simulation=is_sim)
+        cycle = (
+            db.get_cycle(req.cycle_id)
+            if req.cycle_id
+            else db.get_active_cycle(is_simulation=is_sim)
+        )
+        if not cycle:
+            cycles = db.list_cycles(is_simulation=is_sim)
+            cycle = cycles[0] if cycles else None
+        if not cycle:
+            raise HTTPException(status_code=404, detail="Belum ada siklus budidaya untuk disimulasikan.")
+        return simulate_what_if(
+            cycle=cycle,
+            factors=factors,
+            iot_totals=iot_totals,
+            energy_change_pct=req.energy_change_pct,
+            nutrient_change_pct=req.nutrient_change_pct,
+            water_change_pct=req.water_change_pct,
+            yield_change_pct=req.yield_change_pct,
+        )
+
     @app.get("/api/export/lca_summary.csv")
     def export_lca_csv():
         payload = build_lca_dss_payload(db=db, state=state)
@@ -763,20 +789,34 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             [
                 "cycle_id",
                 "name",
+                "unit_name",
                 "phase_type",
                 "is_active",
+                "greenhouse_area_m2",
+                "cycle_duration_days",
+                "elapsed_days",
                 "harvest_yield_kg",
                 "economic_value_idr",
                 "total_cost_idr",
                 "total_nutrient_ml",
                 "energy_kwh",
                 "water_l",
+                "water_m3",
                 "emission_electricity_kg_co2e",
                 "emission_nutrients_kg_co2e",
                 "emission_water_kg_co2e",
                 "emission_fixed_kg_co2e",
                 "total_emission_kg_co2e",
-                "carbon_intensity_kg_co2e_per_kg",
+                "gwp_fu_kg_co2e_per_kg",
+                "energy_intensity_kwh_per_kg",
+                "water_intensity_m3_per_kg",
+                "energy_cost_idr_per_kg",
+                "fu2_gwp_kg_co2e_m2_year",
+                "fu2_energy_kwh_m2_year",
+                "fu2_water_m3_m2_year",
+                "projected_gwp_fu",
+                "manual_gwp_check",
+                "validation_deviation_pct",
                 "eei_score",
                 "eei_idr_per_kg_co2e",
                 "eei_category",
@@ -786,24 +826,41 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
         for c in payload["cycles"]:
             em = c["emission_breakdown_kg_co2e"]
             lci = c["lci"]
+            fu2 = c["fu2"]
+            proj = c["projection"]
+            val = c["validation"]
             writer.writerow(
                 [
                     c["cycle_id"],
                     c["name"],
+                    c["unit_name"],
                     c["phase_type"],
                     c["is_active"],
+                    c["greenhouse_area_m2"],
+                    c["cycle_duration_days"],
+                    c["elapsed_days"],
                     c["harvest_yield_kg"],
                     c["economic_value_idr"],
                     c["total_cost_idr"],
                     c["total_nutrient_ml"],
                     lci["energy_kwh"],
                     lci["water_l"],
+                    lci["water_m3"],
                     em["electricity"],
                     em["nutrients"],
                     em["water"],
                     em["fixed"],
                     em["total"],
-                    c["carbon_intensity_kg_co2e_per_kg"],
+                    c["gwp_fu"],
+                    c["energy_intensity_kwh_per_kg"],
+                    c["water_intensity_m3_per_kg"],
+                    c["energy_cost_idr_per_kg"],
+                    fu2["gwp_kg_co2e_m2_year"],
+                    fu2["energy_kwh_m2_year"],
+                    fu2["water_m3_m2_year"],
+                    proj["projected_gwp_fu"],
+                    val["manual_gwp_check"] if val["manual_gwp_check"] is not None else "",
+                    val["deviation_pct"] if val["deviation_pct"] is not None else "",
                     c["eei_score"],
                     c["eei_idr_per_kg_co2e"],
                     c["eei_category"],
