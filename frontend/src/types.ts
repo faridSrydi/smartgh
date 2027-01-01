@@ -471,3 +471,19 @@ export interface Esp1PinMapResponse {
   pump_options: (25 | 26 | 33)[];
   lamp_options: (13 | 19 | 23)[];
 }
+
+export interface TerminalInfoResponse {
+  user: string;
+  host: string;
+  default_cwd: string;
+  platform: string;
+  is_linux: boolean;
+}
+
+export interface TerminalExecResponse {
+  stdout: string;
+  stderr: string;
+  returncode: number;
+  cwd: string;
+  duration_ms: number;
+}

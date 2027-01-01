@@ -735,3 +735,18 @@ def test_hardware_dosing_ack_verification_usb_fallback_and_stuck_pump_expiry(tmp
         assert client.get("/api/connections/esp1-pins").json()["pin_map"]["lamp_red"] == 23
         assert client.post("/api/connections/esp1-pins/test-lamps").status_code == 200
 
+        # 9. Verify built-in authenticated web terminal endpoints
+        t_info = client.get("/api/system/terminal/info")
+        assert t_info.status_code == 200
+        assert "default_cwd" in t_info.json()
+
+        t_exec = client.post("/api/system/terminal/exec", json={"command": "echo SMARTGH_OK"})
+        assert t_exec.status_code == 200
+        assert t_exec.json()["returncode"] == 0
+        assert "SMARTGH_OK" in t_exec.json()["stdout"]
+
+        t_cd = client.post("/api/system/terminal/exec", json={"command": "cd backend"})
+        assert t_cd.status_code == 200
+        assert t_cd.json()["returncode"] == 0
+        assert t_cd.json()["cwd"].endswith("backend")
+

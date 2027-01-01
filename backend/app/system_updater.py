@@ -1,21 +1,27 @@
-"""One-Click GitHub OTA Server Updater for headless Raspberry Pi 5 deployments.
+"""One-Click GitHub OTA Server Updater + Built-in Authenticated Web Terminal for Raspberry Pi 5.
 
 Supports:
 1. Reading current local Git commit / branch / timestamp.
 2. Checking remote GitHub (`origin/main`) for new commits without interactive prompts.
-3. Pulling latest code, updating Python dependencies, rebuilding React PWA (`frontend/dist`),
-   and cleanly restarting `smart-greenhouse-backend.service` while preserving SQLite DB (`data/`).
+3. Pulling latest code, verifying Python syntax (auto-rollback if broken so server NEVER 502s!),
+   updating Python dependencies, rebuilding React PWA (`frontend/dist`), and triggering a
+   non-blocking systemd restart (`--no-block`) while preserving SQLite DB (`data/`).
+4. Executing shell commands directly from the authenticated web dashboard (no SSH password needed).
 """
 
 from __future__ import annotations
 
 import asyncio
+import getpass
 import logging
 import os
+import platform
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -80,8 +86,123 @@ def get_git_version_info() -> Dict[str, Any]:
         }
 
 
+def get_terminal_info() -> Dict[str, Any]:
+    """Return prompt metadata (user, host, default cwd, OS) for the built-in web terminal."""
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = "pi"
+    try:
+        host = socket.gethostname()
+    except Exception:
+        host = "smartgh"
+    return {
+        "user": user,
+        "host": host,
+        "default_cwd": str(BASE_DIR),
+        "platform": platform.system().lower(),
+        "is_linux": sys.platform.startswith("linux"),
+    }
+
+
+async def run_terminal_command(
+    command: str,
+    cwd: Optional[str] = None,
+    timeout_s: int = 30,
+) -> Dict[str, Any]:
+    """Execute one shell command in cwd (supports persistent `cd`) with timeout protection."""
+    cmd_text = command.strip()
+    work_dir = Path(cwd).expanduser() if cwd else BASE_DIR
+    if not work_dir.is_dir():
+        work_dir = BASE_DIR
+
+    started = time.monotonic()
+
+    # Handle pure `cd` or `cd <path>` directly so working directory persists cleanly across commands
+    if cmd_text == "cd" or cmd_text.startswith("cd "):
+        target_arg = cmd_text[2:].strip().strip('"').strip("'")
+        if not target_arg or target_arg == "~":
+            next_dir = Path.home()
+        elif target_arg.startswith("~/"):
+            next_dir = Path.home() / target_arg[2:]
+        else:
+            p = Path(target_arg)
+            next_dir = p if p.is_absolute() else (work_dir / p)
+        try:
+            resolved = next_dir.resolve()
+            if not resolved.is_dir():
+                return {
+                    "stdout": "",
+                    "stderr": f"Direktori tidak ditemukan: {target_arg}",
+                    "returncode": 1,
+                    "cwd": str(work_dir),
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                }
+            return {
+                "stdout": "",
+                "stderr": "",
+                "returncode": 0,
+                "cwd": str(resolved),
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+        except Exception as exc:
+            return {
+                "stdout": "",
+                "stderr": str(exc),
+                "returncode": 1,
+                "cwd": str(work_dir),
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+
+    if sys.platform.startswith("linux"):
+        shell_cmd = ["/bin/bash", "-lc", cmd_text]
+    else:
+        ps = shutil.which("powershell") or "powershell"
+        shell_cmd = [ps, "-NoProfile", "-Command", cmd_text]
+
+    env = _git_env()
+    env.setdefault("TERM", "dumb")
+
+    proc = await asyncio.create_subprocess_exec(
+        *shell_cmd,
+        cwd=str(work_dir),
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        raw_out, raw_err = await asyncio.wait_for(proc.communicate(), timeout=float(timeout_s))
+        rc = int(proc.returncode or 0)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return {
+            "stdout": "",
+            "stderr": f"Perintah dihentikan otomatis karena melebihi batas waktu {timeout_s} detik.",
+            "returncode": 124,
+            "cwd": str(work_dir),
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        }
+
+    def _trim(raw: bytes) -> str:
+        txt = raw.decode("utf-8", errors="replace")
+        if len(txt) > 24000:
+            return txt[:24000] + "\n... (output dipotong > 24 KB)"
+        return txt
+
+    return {
+        "stdout": _trim(raw_out),
+        "stderr": _trim(raw_err),
+        "returncode": rc,
+        "cwd": str(work_dir),
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
 class SystemUpdateManager:
-    """Manages one background OTA update job with live console log streaming."""
+    """Manages one background OTA update job with pre-restart syntax safety & live logs."""
 
     def __init__(self) -> None:
         self._task: Optional[asyncio.Task] = None
@@ -217,7 +338,6 @@ class SystemUpdateManager:
             self.job["step"] = "Menerapkan kode terbaru..."
             self.job["progress"] = 30
             if is_linux:
-                # Untracked/ignored files (SQLite DB in data/, .venv/, node_modules/) remain 100% untouched
                 rc = await self._exec_step(
                     [git_exe, "reset", "--hard", f"origin/{branch}"], cwd=BASE_DIR
                 )
@@ -234,6 +354,21 @@ class SystemUpdateManager:
             if rc != 0:
                 raise RuntimeError("Gagal memperbarui file repositori Git.")
 
+            # 2b. ANTI-502 GUARD: Verifikasi syntax seluruh file Python backend sebelum restart!
+            # Jika ada SyntaxError di repo, otomatis rollback ke commit sebelumnya agar server tetap hidup!
+            self.job["step"] = "Memverifikasi integritas kode Python backend..."
+            self.job["progress"] = 40
+            py_files = [str(p) for p in sorted((BASE_DIR / "backend" / "app").glob("*.py"))]
+            if py_files:
+                rc_py = await self._exec_step([sys.executable, "-m", "py_compile", *py_files], cwd=BASE_DIR)
+                if rc_py != 0:
+                    if old_full and is_linux:
+                        self._log("!!! Terdeteksi error syntax Python — membatalkan update (auto-rollback) agar web tidak 502 !!!")
+                        await self._exec_step([git_exe, "reset", "--hard", old_full], cwd=BASE_DIR)
+                    raise RuntimeError(
+                        "Kode Python terbaru memiliki error syntax. Update dibatalkan otomatis (rollback) agar server tetap berjalan."
+                    )
+
             new_short = _run_git_sync(["rev-parse", "--short", "HEAD"], timeout=5.0).stdout.strip()
             new_full = _run_git_sync(["rev-parse", "HEAD"], timeout=5.0).stdout.strip()
             self.job["new_commit"] = new_short
@@ -245,13 +380,13 @@ class SystemUpdateManager:
                 ).stdout.strip()
                 changed_files = [f.strip() for f in diff_out.splitlines() if f.strip()]
 
-            # 3. Sync Python backend requirements if requirements.txt exists
+            # 3. Sync Python backend requirements if requirements.txt changed
             req_file = BASE_DIR / "backend" / "requirements.txt"
             if req_file.is_file() and (
                 not changed_files or any("requirements.txt" in f for f in changed_files)
             ):
                 self.job["step"] = "Memeriksa paket Python backend..."
-                self.job["progress"] = 45
+                self.job["progress"] = 50
                 rc = await self._exec_step(
                     [sys.executable, "-m", "pip", "install", "-r", str(req_file), "--quiet"],
                     cwd=BASE_DIR,
@@ -267,7 +402,7 @@ class SystemUpdateManager:
                 )
                 if need_npm_install:
                     self.job["step"] = "Memasang dependensi frontend (npm install)..."
-                    self.job["progress"] = 60
+                    self.job["progress"] = 62
                     rc = await self._exec_step(
                         [npm_exe, "install", "--no-audit", "--no-fund"], cwd=frontend_dir
                     )
@@ -275,16 +410,33 @@ class SystemUpdateManager:
                         raise RuntimeError("npm install gagal di folder frontend.")
 
                 self.job["step"] = "Membangun ulang tampilan web (npm run build)..."
-                self.job["progress"] = 75
+                self.job["progress"] = 78
                 rc = await self._exec_step([npm_exe, "run", "build"], cwd=frontend_dir)
                 if rc != 0:
                     raise RuntimeError("Build tampilan web (npm run build) gagal.")
+
+            # 5. Final import smoke-test in subprocess BEFORE restarting systemd service
+            self.job["step"] = "Uji muat modul backend (anti-502)..."
+            self.job["progress"] = 92
+            smoke_env = _git_env()
+            smoke_env["PYTHONPATH"] = str(BASE_DIR / "backend")
+            rc_smoke = await self._exec_step(
+                [sys.executable, "-c", "import app.main; print('IMPORT_OK')"],
+                cwd=BASE_DIR,
+                env=smoke_env,
+            )
+            if rc_smoke != 0:
+                if old_full and is_linux:
+                    self._log("!!! Uji import backend gagal — auto-rollback agar server tidak 502 !!!")
+                    await self._exec_step([git_exe, "reset", "--hard", old_full], cwd=BASE_DIR)
+                raise RuntimeError(
+                    "Backend gagal dimuat saat uji pra-restart. Update dibatalkan otomatis agar server tidak 502."
+                )
 
             self.job["progress"] = 100
             self.job["status"] = "success"
             self.job["finished_at"] = _utc_now()
             if is_linux:
-                # Pasang aturan udev anti-reset ESP32 bila tersedia (cegah ModemManager & HUPCL)
                 udev_src = BASE_DIR / "deploy" / "raspberry-pi" / "99-esp32-no-reset.rules"
                 if udev_src.is_file():
                     try:
@@ -302,11 +454,11 @@ class SystemUpdateManager:
                     except Exception:
                         pass
 
-                self.job["step"] = "Update selesai! Merestart service Raspberry Pi..."
+                self.job["step"] = "Update selesai! Merestart service secara halus..."
                 self._log(
-                    f"=== UPDATE BERHASIL KE COMMIT {new_short} — MERESTART SERVICE DALAM 2 DETIK ==="
+                    f"=== UPDATE BERHASIL KE COMMIT {new_short} — MERESTART SERVICE (--no-block) ==="
                 )
-                await asyncio.sleep(1.8)
+                await asyncio.sleep(1.5)
                 self._trigger_linux_restart()
             else:
                 self.job["step"] = f"Update selesai (commit {new_short})."
@@ -320,15 +472,22 @@ class SystemUpdateManager:
             self._log(f"=== GAGAL: {exc} ===")
 
     def _trigger_linux_restart(self) -> None:
-        """Restart systemd service cleanly; falls back to SIGTERM (systemd Restart=always revives in 3s)."""
+        """Non-blocking systemd restart so uvicorn never deadlocks on its own event loop."""
         try:
-            res = subprocess.run(
-                ["sudo", "-n", "systemctl", "restart", "smart-greenhouse-backend.service"],
-                capture_output=True,
-                timeout=5.0,
+            subprocess.Popen(
+                [
+                    "sudo",
+                    "-n",
+                    "systemctl",
+                    "restart",
+                    "--no-block",
+                    "smart-greenhouse-backend.service",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
             )
-            if res.returncode == 0:
-                return
+            return
         except Exception:
             pass
         os.kill(os.getpid(), signal.SIGTERM)

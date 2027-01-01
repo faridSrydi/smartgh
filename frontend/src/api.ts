@@ -20,6 +20,8 @@ import type {
   SystemSnapshot,
   SystemUpdateJob,
   SystemUpdateStatusResponse,
+  TerminalExecResponse,
+  TerminalInfoResponse,
 } from "./types";
 
 const TOKEN_STORAGE_KEY = "smartgh_token";
@@ -104,6 +106,13 @@ export const api = {
   runSystemUpdate: () =>
     request<SystemUpdateJob>("/api/system/update/run", {
       method: "POST",
+    }),
+  getTerminalInfo: () =>
+    request<TerminalInfoResponse>("/api/system/terminal/info"),
+  execTerminalCommand: (payload: { command: string; cwd?: string | null; timeout_s?: number }) =>
+    request<TerminalExecResponse>("/api/system/terminal/exec", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   getSnapshot: () => request<SystemSnapshot>("/api/snapshot"),

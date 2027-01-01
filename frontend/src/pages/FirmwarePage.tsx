@@ -24,7 +24,18 @@ import type {
   FirmwareStatusResponse,
   SystemUpdateJob,
   SystemUpdateStatusResponse,
+  TerminalInfoResponse,
 } from "../types";
+
+interface TerminalEntry {
+  id: number;
+  prompt: string;
+  command: string;
+  stdout: string;
+  stderr: string;
+  returncode: number;
+  duration_ms: number;
+}
 
 const DEFAULT_PIN_MAP: Esp1PinMap = {
   pump_nutrient_a: 25,
@@ -36,7 +47,7 @@ const DEFAULT_PIN_MAP: Esp1PinMap = {
 };
 
 export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
-  const [section, setSection] = useState<"connect" | "flash">("connect");
+  const [section, setSection] = useState<"connect" | "flash" | "terminal">("connect");
   const [confirmClearDb, setConfirmClearDb] = useState(false);
   const [clearingDb, setClearingDb] = useState(false);
   const [sysUpdate, setSysUpdate] = useState<SystemUpdateStatusResponse | null>(null);
@@ -46,6 +57,16 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const [pinMap, setPinMap] = useState<Esp1PinMap>(DEFAULT_PIN_MAP);
   const [savingPins, setSavingPins] = useState(false);
   const [testingLamps, setTestingLamps] = useState(false);
+
+  // Built-in Web Terminal Raspberry Pi state
+  const [termInfo, setTermInfo] = useState<TerminalInfoResponse | null>(null);
+  const [termCwd, setTermCwd] = useState<string>("");
+  const [termCmd, setTermCmd] = useState<string>("");
+  const [termRunning, setTermRunning] = useState(false);
+  const [termEntries, setTermEntries] = useState<TerminalEntry[]>([]);
+  const [termHistory, setTermHistory] = useState<string[]>([]);
+  const [termHistIdx, setTermHistIdx] = useState<number>(-1);
+  const termEndRef = useRef<HTMLDivElement | null>(null);
   const [connStatus, setConnStatus] = useState<ConnectionStatusResponse | null>(null);
   const [status, setStatus] = useState<FirmwareStatusResponse | null>(null);
   const [selectedPort, setSelectedPort] = useState<string>("");
@@ -76,11 +97,12 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const loadAll = useCallback(async () => {
     setScanning(true);
     try {
-      const [fw, conn, upd, pins] = await Promise.all([
+      const [fw, conn, upd, pins, tInfo] = await Promise.all([
         api.getFirmwareStatus(),
         api.getConnectionsStatus(),
         api.getSystemUpdateStatus().catch(() => null),
         api.getEsp1Pins().catch(() => null),
+        api.getTerminalInfo().catch(() => null),
       ]);
       setStatus(fw);
       setConnStatus(conn);
@@ -91,6 +113,10 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       }
       if (pins?.pin_map) {
         setPinMap(pins.pin_map);
+      }
+      if (tInfo) {
+        setTermInfo(tInfo);
+        setTermCwd((prev) => prev || tInfo.default_cwd);
       }
 
       const firstPort = conn.ports[0]?.device || fw.ports[0]?.device || "";
@@ -138,31 +164,98 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
     logEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [job?.logs.length]);
 
-  // Poll OTA GitHub update progress & handle automatic systemd restart recovery
+  // Poll OTA GitHub update progress & handle smooth anti-502 systemd restart recovery
   useEffect(() => {
     if (!updateJob || (updateJob.status !== "running" && !restartingWait)) return;
     let sawDown = false;
+    let readyTicks = 0;
     const id = window.setInterval(async () => {
       try {
+        if (restartingWait) {
+          const healthRes = await fetch("/api/health", { cache: "no-store" });
+          if (!healthRes.ok) {
+            sawDown = true;
+            readyTicks = 0;
+            return;
+          }
+          const st = await api.getSystemUpdateStatus();
+          setSysUpdate(st);
+          setUpdateJob(st.job);
+          if (sawDown || st.job.status === "idle") {
+            readyTicks += 1;
+            if (readyTicks >= 1) {
+              window.clearInterval(id);
+              window.location.reload();
+            }
+          }
+          return;
+        }
         const st = await api.getSystemUpdateStatus();
         setSysUpdate(st);
         setUpdateJob(st.job);
-        if (restartingWait && (sawDown || st.job.status === "idle")) {
-          window.clearInterval(id);
-          window.location.reload();
-          return;
-        }
         if (st.job.status === "success" && st.job.will_restart) {
           setRestartingWait(true);
         }
       } catch {
-        // Backend is restarting via systemd
+        // Backend is restarting via systemd (transient 502/network error expected for ~2-4s)
         sawDown = true;
+        readyTicks = 0;
         setRestartingWait(true);
       }
-    }, 1200);
+    }, 1500);
     return () => window.clearInterval(id);
   }, [updateJob?.status, restartingWait]);
+
+  useEffect(() => {
+    termEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [termEntries.length]);
+
+  const executeTerminalCmd = async (rawCommand: string) => {
+    const cmd = rawCommand.trim();
+    if (!cmd || termRunning) return;
+    if (cmd === "clear" || cmd === "cls") {
+      setTermEntries([]);
+      setTermCmd("");
+      return;
+    }
+    setTermRunning(true);
+    setTermCmd("");
+    setTermHistIdx(-1);
+    setTermHistory((prev) => [cmd, ...prev.filter((c) => c !== cmd)].slice(0, 50));
+
+    const promptLabel = `${termInfo?.user || "pi"}@${termInfo?.host || "smartgh"}:${termCwd || "~"}$`;
+    try {
+      const res = await api.execTerminalCommand({ command: cmd, cwd: termCwd || null, timeout_s: 45 });
+      setTermCwd(res.cwd);
+      setTermEntries((prev) => [
+        ...prev.slice(-80),
+        {
+          id: Date.now() + Math.random(),
+          prompt: promptLabel,
+          command: cmd,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          returncode: res.returncode,
+          duration_ms: res.duration_ms,
+        },
+      ]);
+    } catch (e) {
+      setTermEntries((prev) => [
+        ...prev.slice(-80),
+        {
+          id: Date.now() + Math.random(),
+          prompt: promptLabel,
+          command: cmd,
+          stdout: "",
+          stderr: (e as Error).message,
+          returncode: 1,
+          duration_ms: 0,
+        },
+      ]);
+    } finally {
+      setTermRunning(false);
+    }
+  };
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -457,6 +550,16 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
             }`}
           >
             <Download className="h-4 w-4" /> Install Firmware (.bin)
+          </button>
+          <button
+            onClick={() => setSection("terminal")}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
+              section === "terminal"
+                ? "bg-teal-700 text-white"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <Terminal className="h-4 w-4" /> Terminal Raspberry Pi
           </button>
         </div>
 
@@ -1148,6 +1251,139 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
           </div>
         </div>
       )}
+      {/* ==================== SECTION 3: TERMINAL RASPBERRY PI (TANPA PASSWORD SSH) ==================== */}
+      {section === "terminal" && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <Terminal className="h-4 w-4 text-teal-700" /> Terminal Server ({termInfo?.user || "pi"}@{termInfo?.host || "smartgh"})
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Jalankan perintah langsung di Raspberry Pi tanpa SSH dan tanpa password tambahan (hanya aktif saat sudah login dashboard).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTermEntries([])}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              Bersihkan Layar
+            </button>
+          </div>
+
+          {/* Quick-action preset commands */}
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {(termInfo?.is_linux
+              ? [
+                  { label: "Status Service", cmd: "sudo systemctl status smart-greenhouse-backend --no-pager -l | head -n 20" },
+                  { label: "Log Backend (30 baris)", cmd: "sudo journalctl -u smart-greenhouse-backend -n 30 --no-pager" },
+                  { label: "Cek Port USB", cmd: "ls -la /dev/ttyUSB* /dev/ttyACM* 2>/dev/null || echo 'Tidak ada USB serial'" },
+                  { label: "Suhu CPU & RAM", cmd: "vcgencmd measure_temp 2>/dev/null; free -h; df -h /" },
+                  { label: "Cek IP & Wi-Fi", cmd: "hostname -I; iwconfig 2>/dev/null | head -n 6" },
+                  { label: "Cek Git Commit", cmd: "git log --oneline -n 5" },
+                  { label: "Restart Backend", cmd: "sudo systemctl restart --no-block smart-greenhouse-backend && echo 'Restart dijadwalkan...'" },
+                ]
+              : [
+                  { label: "Cek Git Commit", cmd: "git log --oneline -n 5" },
+                  { label: "Cek Status Git", cmd: "git status --short" },
+                  { label: "Cek IP", cmd: "ipconfig" },
+                ]
+            ).map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={termRunning}
+                onClick={() => executeTerminalCmd(preset.cmd)}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:border-teal-400 hover:bg-teal-50 hover:text-teal-800 disabled:opacity-50"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Terminal console output */}
+          <div className="h-80 overflow-y-auto rounded-xl bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100">
+            {termEntries.length === 0 ? (
+              <div className="text-slate-400">
+                Siap. Ketik perintah Linux di bawah (misal <code>ls -la</code>, <code>git status</code>, <code>htop</code>/<code>free -h</code>) atau klik tombol cepat di atas.
+              </div>
+            ) : (
+              termEntries.map((entry) => (
+                <div key={entry.id} className="mb-3">
+                  <div className="flex flex-wrap items-center gap-1.5 text-emerald-400">
+                    <span className="font-bold">{entry.prompt}</span>
+                    <span className="text-white">{entry.command}</span>
+                    <span className="ml-auto text-[10px] text-slate-500">
+                      exit {entry.returncode} • {entry.duration_ms} ms
+                    </span>
+                  </div>
+                  {entry.stdout && (
+                    <pre className="mt-1 whitespace-pre-wrap break-words text-slate-200">
+                      {entry.stdout}
+                    </pre>
+                  )}
+                  {entry.stderr && (
+                    <pre className="mt-1 whitespace-pre-wrap break-words text-amber-300">
+                      {entry.stderr}
+                    </pre>
+                  )}
+                </div>
+              ))
+            )}
+            <div ref={termEndRef} />
+          </div>
+
+          {/* Command input line */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              executeTerminalCmd(termCmd);
+            }}
+            className="flex items-center gap-2"
+          >
+            <div className="flex flex-1 items-center gap-2 rounded-xl border border-slate-300 bg-slate-950 px-3 py-2 font-mono text-xs text-white">
+              <span className="shrink-0 font-bold text-emerald-400">
+                {termInfo?.user || "pi"}@{termInfo?.host || "smartgh"}$
+              </span>
+              <input
+                type="text"
+                value={termCmd}
+                disabled={termRunning}
+                placeholder="Ketik perintah lalu tekan Enter (Panah Atas/Bawah untuk riwayat)..."
+                onChange={(e) => setTermCmd(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp" && termHistory.length > 0) {
+                    e.preventDefault();
+                    const nextIdx = Math.min(termHistIdx + 1, termHistory.length - 1);
+                    setTermHistIdx(nextIdx);
+                    setTermCmd(termHistory[nextIdx]);
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const nextIdx = termHistIdx - 1;
+                    if (nextIdx < 0) {
+                      setTermHistIdx(-1);
+                      setTermCmd("");
+                    } else {
+                      setTermHistIdx(nextIdx);
+                      setTermCmd(termHistory[nextIdx]);
+                    }
+                  }
+                }}
+                className="w-full bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={termRunning || !termCmd.trim()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:bg-slate-300"
+            >
+              <Send className="h-3.5 w-3.5" /> {termRunning ? "Menjalankan..." : "Jalankan"}
+            </button>
+          </form>
+        </div>
+      )}
+
       {/* ==================== UPDATE SERVER DARI GITHUB (OTA TANPA SSH/LAYAR) ==================== */}
       <div className="rounded-2xl border border-teal-200 bg-white p-5 shadow-sm space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">

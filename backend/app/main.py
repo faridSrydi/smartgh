@@ -59,12 +59,13 @@ from .schemas import (
     PlantProfileUpdate,
     SafetySettingsUpdate,
     SimulationControlRequest,
+    TerminalExecRequest,
     UsbConnectRequest,
 )
 from .serial_manager import SerialConnectionManager
 from .simulator import DummySimulator
 from .state import LiveState
-from .system_updater import SystemUpdateManager
+from .system_updater import SystemUpdateManager, get_terminal_info, run_terminal_command
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -310,6 +311,19 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             return await updater.start_update("main")
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    # ---------- Built-in Web Terminal Raspberry Pi (Authenticated Admin Only) ----------
+    @app.get("/api/system/terminal/info")
+    def system_terminal_info():
+        return get_terminal_info()
+
+    @app.post("/api/system/terminal/exec")
+    async def system_terminal_exec(req: TerminalExecRequest):
+        return await run_terminal_command(
+            command=req.command,
+            cwd=req.cwd,
+            timeout_s=req.timeout_s,
+        )
 
     @app.post("/api/system/reset-db")
     def reset_database():

@@ -204,3 +204,9 @@ class Esp1PinMapUpdate(BaseModel):
         if len({self.lamp_red, self.lamp_yellow, self.lamp_green}) != 3:
             raise ValueError("Ketiga pin GPIO pilot lamp (13, 19, 23) harus berbeda satu sama lain.")
         return self
+
+
+class TerminalExecRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=2000)
+    cwd: Optional[str] = Field(default=None, max_length=512)
+    timeout_s: int = Field(default=30, ge=2, le=120)

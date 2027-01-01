@@ -1067,7 +1067,87 @@ class Database:
             conn.execute(
                 """
                 UPDATE calibrations
-nmjjjjjjjjjjjjjjjjjjjjj,,,,,,,,,,,,,,,,,,
+                SET factor = ?, offset = ?, scale = ?, is_calibrated = ?, calibrated_at = ?, notes = ?
+                WHERE sensor_key = ?
+                """,
+                (
+                    float(updates.get("factor", existing["factor"])),
+                    float(updates.get("offset", existing["offset"])),
+                    updates.get("scale", existing["scale"]),
+                    int(bool(updates.get("is_calibrated", True))),
+                    now,
+                    updates.get("notes", existing["notes"]),
+                    sensor_key,
+                ),
+            )
+        return self.get_calibration(sensor_key)
+
+    # ---------- Operator Research Notes (Bab 15.6) ----------
+    def add_operator_note(self, data: Dict[str, Any], is_simulation: bool = False) -> Dict[str, Any]:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO operator_notes (timestamp, zone_id, profile_id, plant_stage, leaf_count, plant_height_cm, note, is_simulation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    data.get("zone_id", "tank_A"),
+                    data.get("profile_id", ""),
+                    data.get("plant_stage", "vegetatif"),
+                    data.get("leaf_count"),
+                    data.get("plant_height_cm"),
+                    data["note"],
+                    int(is_simulation),
+                ),
+            )
+            row = conn.execute("SELECT * FROM operator_notes WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(row)
+
+    def get_operator_notes(self, limit: int = 100, is_simulation: bool = False) -> List[Dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM operator_notes WHERE is_simulation = ? ORDER BY id DESC LIMIT ?",
+                (int(is_simulation), limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- LCA Factors & Cultivation Cycles (Before-After / EEI) ----------
+    def get_lca_factors(self) -> Dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM lca_factors WHERE id = 1").fetchone()
+        return dict(row) if row else {}
+
+    def update_lca_factors(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        existing = self.get_lca_factors()
+        merged = {**existing, **updates}
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE lca_factors
+                SET electricity_tariff_idr_kwh = ?,
+                    electricity_ef_kg_co2e_kwh = ?,
+                    nutrient_a_price_idr_ml = ?,
+                    nutrient_b_price_idr_ml = ?,
+                    ph_down_price_idr_ml = ?,
+                    nutrient_ef_kg_co2e_l = ?,
+                    ph_down_ef_kg_co2e_l = ?,
+                    water_price_idr_l = ?,
+                    water_ef_kg_co2e_m3 = ?,
+                    reference_note = ?,
+                    updated_at = ?
+                WHERE id = 1
+                """,
+                (
+                    float(merged["electricity_tariff_idr_kwh"]),
+                    float(merged["electricity_ef_kg_co2e_kwh"]),
+                    float(merged["nutrient_a_price_idr_ml"]),
+                    float(merged["nutrient_b_price_idr_ml"]),
+                    float(merged["ph_down_price_idr_ml"]),
+                    float(merged["nutrient_ef_kg_co2e_l"]),
+                    float(merged["ph_down_ef_kg_co2e_l"]),
                     float(merged["water_price_idr_l"]),
                     float(merged["water_ef_kg_co2e_m3"]),
                     str(merged.get("reference_note", "")),
