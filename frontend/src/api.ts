@@ -1,5 +1,7 @@
 import type {
   AlarmRow,
+  BuzzerConfig,
+  BuzzerConfigResponse,
   CalibrationRow,
   ConnectionStatusResponse,
   DosingLogRow,
@@ -401,6 +403,23 @@ export const api = {
       note?: string;
     }>("/api/connections/esp1-pins/test-lamps", {
       method: "POST",
+    }),
+  getEsp1Buzzer: () => request<BuzzerConfigResponse>("/api/connections/esp1-buzzer"),
+  saveEsp1Buzzer: (cfg: BuzzerConfig) =>
+    request<{ config: BuzzerConfig; sent: boolean; via: string }>(
+      "/api/connections/esp1-buzzer",
+      {
+        method: "PUT",
+        body: JSON.stringify(cfg),
+      }
+    ),
+  testEsp1Buzzer: (payload: {
+    startup_melody?: BuzzerConfig["startup_melody"];
+    pattern?: "hotspot_on" | "alarm_flow" | "alarm_ph" | "dosing_done" | "beep" | "alert";
+  }) =>
+    request<{ sent: boolean; via: string }>("/api/connections/esp1-buzzer/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 };
 

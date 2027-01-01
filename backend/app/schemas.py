@@ -241,3 +241,14 @@ class PiWifiConnectRequest(BaseModel):
 
 class PiHotspotToggleRequest(BaseModel):
     enabled: bool
+
+
+class BuzzerConfigUpdate(BaseModel):
+    startup_melody: Literal["nokia", "mario", "chime", "silent"] = "nokia"
+    alarm_buzzer_enabled: bool = True
+    dosing_done_beep: bool = True
+
+
+class BuzzerPreviewRequest(BaseModel):
+    startup_melody: Optional[Literal["nokia", "mario", "chime", "silent"]] = None
+    pattern: Optional[Literal["hotspot_on", "alarm_flow", "alarm_ph", "dosing_done", "beep", "alert"]] = None

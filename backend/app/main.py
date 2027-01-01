@@ -43,6 +43,8 @@ from .mqtt_service import MqttService
 from .safety import get_interlock_summary, validate_dosing_request
 from .schemas import (
     AutoPermissionRequest,
+    BuzzerConfigUpdate,
+    BuzzerPreviewRequest,
     CalibrationUpdate,
     CultivationCycleCreate,
     CultivationCycleUpdate,
@@ -91,6 +93,18 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     simulator = DummySimulator(mqtt_service=mqtt_svc, state=state)
     auto_dosing = AutoDosingController(db=db, state=state, mqtt_svc=mqtt_svc, interval_s=5.0)
     serial_mgr = SerialConnectionManager(mqtt_svc=mqtt_svc)
+
+    def _on_production_alarm(alarm: Dict[str, Any]) -> None:
+        cfg = db.get_buzzer_config()
+        if not cfg.get("alarm_buzzer_enabled", True):
+            return
+        code = alarm.get("code")
+        if code == "NO_FLOW":
+            serial_mgr.push_esp1_buzzer("alarm_flow")
+        elif code in ("PH_LOW", "PH_HIGH"):
+            serial_mgr.push_esp1_buzzer("alarm_ph")
+
+    mqtt_svc.set_alarm_hook(_on_production_alarm)
     flasher = FirmwareFlashManager(
         on_job_finished=lambda port: serial_mgr.resume_port_auto_connect(port) if port else None
     )
@@ -1112,6 +1126,56 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
     @app.post("/api/connections/esp1-pins/test-lamps")
     def test_esp1_lamps():
         return serial_mgr.push_esp1_pins({"action": "test_lamps"})
+
+    BUZZER_MELODY_OPTIONS = [
+        {
+            "id": "nokia",
+            "label": "Nokia Klasik",
+            "desc": "Nada dering Nokia (default) + lampu Merah–Kuning–Hijau",
+        },
+        {
+            "id": "mario",
+            "label": "Super Mario",
+            "desc": "Intro Super Mario ceria + pilot lamp menari mengikuti irama",
+        },
+        {
+            "id": "chime",
+            "label": "Smart Chime Modern",
+            "desc": "Arpeggio kristal modern + gelombang lampu Hijau–Kuning–Merah",
+        },
+        {
+            "id": "silent",
+            "label": "Senyap (Tanpa Suara)",
+            "desc": "Hanya cek lampu indikator tanpa bunyi saat boot",
+        },
+    ]
+
+    @app.get("/api/connections/esp1-buzzer")
+    def get_esp1_buzzer():
+        return {
+            "config": db.get_buzzer_config(),
+            "melodies": BUZZER_MELODY_OPTIONS,
+        }
+
+    @app.put("/api/connections/esp1-buzzer")
+    def update_esp1_buzzer(req: BuzzerConfigUpdate):
+        saved = db.save_buzzer_config(req.model_dump())
+        push_res = serial_mgr.push_esp1_buzzer(
+            {
+                "action": "set",
+                "startup_melody": saved["startup_melody"],
+                "done_beep": saved["dosing_done_beep"],
+            }
+        )
+        return {"config": saved, **push_res}
+
+    @app.post("/api/connections/esp1-buzzer/test")
+    def test_esp1_buzzer(req: BuzzerPreviewRequest):
+        if req.startup_melody:
+            return serial_mgr.push_esp1_buzzer(
+                {"action": "preview", "startup_melody": req.startup_melody}
+            )
+        return serial_mgr.push_esp1_buzzer(req.pattern or "hotspot_on")
 
     # ---------- WebSocket Realtime Hub ----------
     @app.websocket("/ws")

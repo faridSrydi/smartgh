@@ -811,3 +811,22 @@ def test_hardware_dosing_ack_verification_usb_fallback_and_stuck_pump_expiry(tmp
         r_cf = client.post("/api/system/hotspot-notify", headers={"cf-connecting-ip": "1.2.3.4"})
         assert r_cf.status_code == 403
 
+        # 11. Verify ESP32 #1 Buzzer startup melody settings, preview, and persistence across reset-db
+        gb = client.get("/api/connections/esp1-buzzer")
+        assert gb.status_code == 200
+        assert gb.json()["config"]["startup_melody"] == "nokia"
+        assert len(gb.json()["melodies"]) == 4
+
+        tb = client.post("/api/connections/esp1-buzzer/test", json={"startup_melody": "mario"})
+        assert tb.status_code == 200
+        assert tb.json()["payload"]["action"] == "preview"
+
+        sb = client.put(
+            "/api/connections/esp1-buzzer",
+            json={"startup_melody": "chime", "alarm_buzzer_enabled": False, "dosing_done_beep": True},
+        )
+        assert sb.status_code == 200
+        assert sb.json()["config"]["startup_melody"] == "chime"
+        assert client.post("/api/system/reset-db").status_code == 200
+        assert client.get("/api/connections/esp1-buzzer").json()["config"]["startup_melody"] == "chime"
+

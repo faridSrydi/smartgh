@@ -1408,6 +1408,51 @@ class Database:
             )
         return merged
 
+    # ---------- ESP32 #1 Buzzer & Startup Melody Settings ----------
+    DEFAULT_BUZZER_CONFIG: Dict[str, Any] = {
+        "startup_melody": "nokia",
+        "alarm_buzzer_enabled": True,
+        "dosing_done_beep": True,
+    }
+
+    def get_buzzer_config(self) -> Dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM system_settings WHERE key = 'esp32_1_buzzer_config'"
+            ).fetchone()
+        if row and row["value"]:
+            try:
+                parsed = json.loads(row["value"])
+                if isinstance(parsed, dict):
+                    merged = {**self.DEFAULT_BUZZER_CONFIG}
+                    if parsed.get("startup_melody") in ("nokia", "mario", "chime", "silent"):
+                        merged["startup_melody"] = parsed["startup_melody"]
+                    if isinstance(parsed.get("alarm_buzzer_enabled"), bool):
+                        merged["alarm_buzzer_enabled"] = parsed["alarm_buzzer_enabled"]
+                    if isinstance(parsed.get("dosing_done_beep"), bool):
+                        merged["dosing_done_beep"] = parsed["dosing_done_beep"]
+                    return merged
+            except Exception:
+                pass
+        return dict(self.DEFAULT_BUZZER_CONFIG)
+
+    def save_buzzer_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        merged = {**self.get_buzzer_config(), **cfg}
+        if merged["startup_melody"] not in ("nokia", "mario", "chime", "silent"):
+            merged["startup_melody"] = "nokia"
+        merged["alarm_buzzer_enabled"] = bool(merged["alarm_buzzer_enabled"])
+        merged["dosing_done_beep"] = bool(merged["dosing_done_beep"])
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO system_settings (key, value)
+                VALUES ('esp32_1_buzzer_config', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (json.dumps(merged),),
+            )
+        return merged
+
     def clear_all_data(self) -> Dict[str, int]:
         """Wipe all user/telemetry/profile/cycle/alarm/log tables while preserving auth_secret & pin_map."""
         tables = (
@@ -1429,7 +1474,7 @@ class Database:
                 cur = conn.execute(f"DELETE FROM {tbl}")
                 deleted_counts[tbl] = cur.rowcount
             conn.execute(
-                "DELETE FROM system_settings WHERE key NOT IN ('auth_secret', 'esp32_1_pin_map')"
+                "DELETE FROM system_settings WHERE key NOT IN ('auth_secret', 'esp32_1_pin_map', 'esp32_1_buzzer_config')"
             )
         # Re-seed clean defaults (Simulasi demo data + default calibrations/settings; Production stays empty)
         self._seed_defaults()

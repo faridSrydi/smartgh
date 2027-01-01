@@ -503,9 +503,13 @@ class SerialConnectionManager:
             "note": "Tersimpan di server, tetapi ESP32 #1 sedang tidak terhubung. Sambungkan ESP32 #1 lalu klik Simpan & Terapkan lagi.",
         }
 
-    def push_esp1_buzzer(self, pattern: str = "hotspot_on") -> Dict[str, Any]:
-        """Trigger a buzzer melody/beep on ESP32 #1 over USB Serial and/or MQTT (e.g., when Hotspot activates)."""
-        payload = {"pattern": pattern}
+    def push_esp1_buzzer(self, pattern_or_payload: Any = "hotspot_on") -> Dict[str, Any]:
+        """Trigger a buzzer melody/preview/config on ESP32 #1 over USB Serial and/or MQTT."""
+        payload: Dict[str, Any] = (
+            dict(pattern_or_payload)
+            if isinstance(pattern_or_payload, dict)
+            else {"pattern": str(pattern_or_payload)}
+        )
         targets: List[_PortWorker] = []
         with self._lock:
             port = self._node_to_port.get("esp32_1")
@@ -528,7 +532,7 @@ class SerialConnectionManager:
         if not usb_sent and mqtt_sent:
             via = "mqtt:water/esp32_1/buzzer"
 
-        return {"sent": usb_sent or mqtt_sent, "via": via, "pattern": pattern}
+        return {"sent": usb_sent or mqtt_sent, "via": via, "payload": payload}
 
     def push_esp_config(
         self,

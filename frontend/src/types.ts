@@ -590,6 +590,25 @@ export interface Esp1PinMapResponse {
   lamp_options: (13 | 19 | 23)[];
 }
 
+export type StartupMelodyId = "nokia" | "mario" | "chime" | "silent";
+
+export interface BuzzerConfig {
+  startup_melody: StartupMelodyId;
+  alarm_buzzer_enabled: boolean;
+  dosing_done_beep: boolean;
+}
+
+export interface BuzzerMelodyOption {
+  id: StartupMelodyId;
+  label: string;
+  desc: string;
+}
+
+export interface BuzzerConfigResponse {
+  config: BuzzerConfig;
+  melodies: BuzzerMelodyOption[];
+}
+
 export interface TerminalInfoResponse {
   user: string;
   host: string;

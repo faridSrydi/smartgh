@@ -174,7 +174,22 @@ void playToneNote(uint16_t freqHz, uint16_t durationMs, uint16_t gapMs = 25) {
 #endif
 }
 
-void playStartupMelody() {
+String g_startupMelody = "nokia";
+bool g_doneBeepEnabled = true;
+
+void loadBuzzerPrefs() {
+  g_prefs.begin("gh_buzz", true);
+  String m = g_prefs.getString("startup", "nokia");
+  if (m == "nokia" || m == "mario" || m == "chime" || m == "silent") {
+    g_startupMelody = m;
+  } else {
+    g_startupMelody = "nokia";
+  }
+  g_doneBeepEnabled = g_prefs.getBool("done_beep", true);
+  g_prefs.end();
+}
+
+void playNokiaMelody() {
   const uint16_t notes[] = { 1319, 1175, 740, 831, 1109, 988, 587, 659, 988, 880, 554, 659, 880 };
   const uint16_t durs[]  = {  125,  125, 250, 250,  125, 125, 250, 250, 125, 125, 250, 250, 520 };
   const size_t count = sizeof(notes) / sizeof(notes[0]);
@@ -189,6 +204,109 @@ void playStartupMelody() {
   }
   buzzerSilence();
   setPilotLamps(false, false, false);
+}
+
+void playMarioMelody() {
+  // Super Mario Bros Intro — ikonik & ceria dengan lampu menari mengikuti nada
+  const uint16_t notes[] = { 1319, 1319, 0, 1319, 0, 1047, 1319, 0, 1568, 0, 784 };
+  const uint16_t durs[]  = {  115,  115, 115, 115, 115, 115, 130, 115, 240, 140, 320 };
+  const size_t count = sizeof(notes) / sizeof(notes[0]);
+  uint8_t lampStep = 0;
+  for (size_t i = 0; i < count; i++) {
+    if (notes[i] == 0) {
+      setPilotLamps(false, false, false);
+      playToneNote(0, durs[i], 10);
+    } else if (i == count - 3 || i == count - 1) {
+      setPilotLamps(true, true, true);
+      playToneNote(notes[i], durs[i], 15);
+    } else {
+      uint8_t s = lampStep++ % 3;
+      setPilotLamps(s == 0, s == 1, s == 2);
+      playToneNote(notes[i], durs[i], 15);
+    }
+  }
+  buzzerSilence();
+  setPilotLamps(false, false, false);
+}
+
+void playSmartChimeMelody() {
+  // Smart Chime Modern — arpeggio naik kristal + gelombang lampu Hijau -> Kuning -> Merah -> Semua
+  const uint16_t notes[] = { 523, 659, 784, 988, 1047, 0, 784, 1047 };
+  const uint16_t durs[]  = { 110, 110, 110, 120,  200, 60, 110,  340 };
+  const size_t count = sizeof(notes) / sizeof(notes[0]);
+  for (size_t i = 0; i < count; i++) {
+    if (notes[i] == 0) {
+      setPilotLamps(false, false, false);
+    } else if (i == 0) {
+      setPilotLamps(false, false, true);
+    } else if (i == 1) {
+      setPilotLamps(false, true, true);
+    } else if (i == 2) {
+      setPilotLamps(false, true, false);
+    } else if (i == 3) {
+      setPilotLamps(true, true, false);
+    } else {
+      setPilotLamps(true, true, true);
+    }
+    playToneNote(notes[i], durs[i], 15);
+  }
+  buzzerSilence();
+  setPilotLamps(false, false, false);
+}
+
+void playSilentLampCheck() {
+  setPilotLamps(true, false, false);
+  delay(140);
+  setPilotLamps(false, true, false);
+  delay(140);
+  setPilotLamps(false, false, true);
+  delay(140);
+  setPilotLamps(false, false, false);
+}
+
+void playStartupByName(const String& melody) {
+  if (melody == "mario") {
+    playMarioMelody();
+  } else if (melody == "chime") {
+    playSmartChimeMelody();
+  } else if (melody == "silent") {
+    playSilentLampCheck();
+  } else {
+    playNokiaMelody();
+  }
+}
+
+void playStartupMelody() {
+  playStartupByName(g_startupMelody);
+}
+
+void playDosingDoneBeep() {
+#if BUZZER_ENABLED
+  if (!g_doneBeepEnabled) return;
+  playToneNote(1319, 65, 0);
+  buzzerSilence();
+#endif
+}
+
+void playAlarmFlowBeep() {
+#if BUZZER_ENABLED
+  for (int i = 0; i < 3; i++) {
+    if (!g_activePump.running) setPilotLamps(true, false, false);
+    playToneNote(1047, 130, 80);
+    if (!g_activePump.running) setPilotLamps(false, false, false);
+  }
+  buzzerSilence();
+#endif
+}
+
+void playAlarmPhBeep() {
+#if BUZZER_ENABLED
+  if (!g_activePump.running) setPilotLamps(true, true, false);
+  playToneNote(784, 140, 50);
+  playToneNote(988, 160, 0);
+  buzzerSilence();
+  if (!g_activePump.running) setPilotLamps(false, false, false);
+#endif
 }
 
 void playDosingBeep() {
@@ -284,6 +402,36 @@ void initLcd() {
 uint32_t g_lcdHoldUntilMs = 0;
 
 void handleBuzzerCommand(JsonVariantConst payload) {
+  String action = payload["action"] | "";
+  if (action == "preview") {
+    String melody = payload["startup_melody"] | g_startupMelody;
+    if (g_lcdReady && !g_activePump.running) {
+      lcdPrintRow(0, "TES NADA STARTUP");
+      char sub[20];
+      snprintf(sub, sizeof(sub), "Nada: %-10s", melody.c_str());
+      lcdPrintRow(1, sub);
+      g_lcdHoldUntilMs = millis() + 2500UL;
+    }
+    playStartupByName(melody);
+    return;
+  }
+
+  if (action == "set") {
+    String melody = payload["startup_melody"] | g_startupMelody;
+    if (melody == "nokia" || melody == "mario" || melody == "chime" || melody == "silent") {
+      g_startupMelody = melody;
+    }
+    if (payload["done_beep"].is<bool>()) {
+      g_doneBeepEnabled = payload["done_beep"].as<bool>();
+    }
+    g_prefs.begin("gh_buzz", false);
+    g_prefs.putString("startup", g_startupMelody);
+    g_prefs.putBool("done_beep", g_doneBeepEnabled);
+    g_prefs.end();
+    playDosingBeep();
+    return;
+  }
+
   String pattern = payload["pattern"] | "hotspot_on";
   if (pattern == "hotspot_on") {
     if (g_lcdReady && !g_activePump.running) {
@@ -292,6 +440,12 @@ void handleBuzzerCommand(JsonVariantConst payload) {
       g_lcdHoldUntilMs = millis() + 4000UL;
     }
     playHotspotMelody();
+  } else if (pattern == "alarm_flow") {
+    playAlarmFlowBeep();
+  } else if (pattern == "alarm_ph") {
+    playAlarmPhBeep();
+  } else if (pattern == "dosing_done") {
+    playDosingDoneBeep();
   } else if (pattern == "alert") {
     playStopAllBeep();
   } else {
@@ -551,6 +705,7 @@ void serviceActivePump() {
   uint32_t elapsed = millis() - g_activePump.startMs;
   if (elapsed >= g_activePump.durationMs || elapsed >= MAX_LOCAL_DURATION_MS) {
     stopActivePump("done", "Completed (local timer)");
+    playDosingDoneBeep();
   }
 }
 
@@ -950,6 +1105,7 @@ void setup() {
 
   initLcd();
   loadPinPrefs();
+  loadBuzzerPrefs();
   playStartupMelody();
   am2301.begin();
   pinMode(PIN_FLOW_PULSE, INPUT_PULLUP);

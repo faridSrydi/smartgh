@@ -3,7 +3,7 @@
 
 // ================= NODE IDENTITY =================
 #define NODE_ID "esp32_1"
-#define FIRMWARE_VERSION "1.4.5-ino"
+#define FIRMWARE_VERSION "1.4.6-ino"
 
 // ================= MODE KONEKSI =================
 // TRANSPORT_USB  : Kabel data USB ke Raspberry Pi 5 / Laptop (default)

@@ -23,6 +23,7 @@ class MqttService:
         self.state = state
         self._dosing_command_hooks: list[Callable[[Dict[str, Any]], None]] = []
         self._sim_dosing_hook: Optional[Callable[[Dict[str, Any]], None]] = None
+        self._alarm_hook: Optional[Callable[[Dict[str, Any]], None]] = None
         self._last_sensor_persist_ts: float = 0.0
         self._last_pzem_persist_ts: float = 0.0
         self._last_esp1_touch_ts: float = 0.0
@@ -243,6 +244,9 @@ class MqttService:
         }
         self.db.insert_sensor_reading(combined)
 
+    def set_alarm_hook(self, hook: Callable[[Dict[str, Any]], None]) -> None:
+        self._alarm_hook = hook
+
     def _run_alarm_checks(self) -> None:
         is_sim = self.state.is_simulation_active()
         profile = self.db.get_active_profile("tank_A", is_simulation=is_sim)
@@ -251,3 +255,8 @@ class MqttService:
         for alarm in new_alarms:
             self.publish("water/system/alarm", alarm)
             self.state.broadcast_threadsafe("alarm", alarm)
+            if self._alarm_hook and not is_sim:
+                try:
+                    self._alarm_hook(alarm)
+                except Exception as exc:
+                    logger.debug("Alarm hook error: %s", exc)

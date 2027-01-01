@@ -17,11 +17,14 @@ import {
   Unplug,
   Upload,
   Usb,
+  Volume2,
   Wifi,
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  BuzzerConfig,
+  BuzzerMelodyOption,
   ConnectionStatusResponse,
   Esp1PinMap,
   FirmwareJob,
@@ -78,6 +81,21 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const [savingPins, setSavingPins] = useState(false);
   const [testingLamps, setTestingLamps] = useState(false);
 
+  // ESP32 #1 Buzzer & Startup Melody state
+  const [buzzerCfg, setBuzzerCfg] = useState<BuzzerConfig>({
+    startup_melody: "nokia",
+    alarm_buzzer_enabled: true,
+    dosing_done_beep: true,
+  });
+  const [melodyOptions, setMelodyOptions] = useState<BuzzerMelodyOption[]>([
+    { id: "nokia", label: "Nokia Klasik", desc: "Nada dering Nokia (default) + lampu Merah–Kuning–Hijau" },
+    { id: "mario", label: "Super Mario", desc: "Intro Super Mario ceria + pilot lamp menari mengikuti irama" },
+    { id: "chime", label: "Smart Chime Modern", desc: "Arpeggio kristal modern + gelombang lampu Hijau–Kuning–Merah" },
+    { id: "silent", label: "Senyap (Tanpa Suara)", desc: "Hanya cek lampu indikator tanpa bunyi saat boot" },
+  ]);
+  const [savingBuzzer, setSavingBuzzer] = useState(false);
+  const [testingBuzzer, setTestingBuzzer] = useState<string | null>(null);
+
   // Built-in Web Terminal Raspberry Pi state
   const [termInfo, setTermInfo] = useState<TerminalInfoResponse | null>(null);
   const [termCwd, setTermCwd] = useState<string>("");
@@ -119,11 +137,12 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
   const loadAll = useCallback(async () => {
     setScanning(true);
     try {
-      const [fw, conn, upd, pins, tInfo, wInfo] = await Promise.all([
+      const [fw, conn, upd, pins, buzz, tInfo, wInfo] = await Promise.all([
         api.getFirmwareStatus(),
         api.getConnectionsStatus(),
         api.getSystemUpdateStatus().catch(() => null),
         api.getEsp1Pins().catch(() => null),
+        api.getEsp1Buzzer().catch(() => null),
         api.getTerminalInfo().catch(() => null),
         api.getPiWifiStatus().catch(() => null),
       ]);
@@ -136,6 +155,10 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       }
       if (pins?.pin_map) {
         setPinMap(pins.pin_map);
+      }
+      if (buzz?.config) {
+        setBuzzerCfg(buzz.config);
+        if (buzz.melodies?.length) setMelodyOptions(buzz.melodies);
       }
       if (tInfo) {
         setTermInfo(tInfo);
@@ -472,6 +495,63 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
       setNotice({ type: "err", text: (e as Error).message });
     } finally {
       setTestingLamps(false);
+    }
+  };
+
+  const handleTestBuzzerMelody = async (melodyId: BuzzerConfig["startup_melody"]) => {
+    setTestingBuzzer(melodyId);
+    setNotice(null);
+    try {
+      const res = await api.testEsp1Buzzer({ startup_melody: melodyId });
+      setNotice({
+        type: res.sent ? "ok" : "err",
+        text: res.sent
+          ? `Tes nada "${melodyId}" dikirim ke ESP32 #1 (${res.via}). Dengarkan buzzer & lihat nyala lampu! (Belum disimpan)`
+          : "ESP32 #1 sedang tidak terhubung — tidak bisa memutar tes nada.",
+      });
+    } catch (e) {
+      setNotice({ type: "err", text: (e as Error).message });
+    } finally {
+      setTestingBuzzer(null);
+    }
+  };
+
+  const handleTestBuzzerPattern = async (
+    pattern: "hotspot_on" | "alarm_flow" | "alarm_ph" | "dosing_done"
+  ) => {
+    setTestingBuzzer(pattern);
+    setNotice(null);
+    try {
+      const res = await api.testEsp1Buzzer({ pattern });
+      setNotice({
+        type: res.sent ? "ok" : "err",
+        text: res.sent
+          ? `Tes suara dikirim ke ESP32 #1 (${res.via}).`
+          : "ESP32 #1 sedang tidak terhubung.",
+      });
+    } catch (e) {
+      setNotice({ type: "err", text: (e as Error).message });
+    } finally {
+      setTestingBuzzer(null);
+    }
+  };
+
+  const handleSaveBuzzer = async () => {
+    setSavingBuzzer(true);
+    setNotice(null);
+    try {
+      const res = await api.saveEsp1Buzzer(buzzerCfg);
+      setBuzzerCfg(res.config);
+      setNotice({
+        type: res.sent ? "ok" : "err",
+        text: res.sent
+          ? `Pengaturan buzzer & nada startup (${res.config.startup_melody}) tersimpan permanen di ESP32 #1 (${res.via}).`
+          : "Tersimpan di server, tetapi ESP32 #1 belum terhubung. Sambungkan ESP32 #1 lalu klik Simpan lagi.",
+      });
+    } catch (e) {
+      setNotice({ type: "err", text: (e as Error).message });
+    } finally {
+      setSavingBuzzer(false);
     }
   };
 
@@ -1235,6 +1315,125 @@ export function FirmwarePage({ onResetDb }: { onResetDb?: () => void }) {
               >
                 <Send className="h-3.5 w-3.5" />
                 {savingPins ? "Menyimpan..." : "Simpan & Terapkan ke ESP32 #1"}
+              </button>
+            </div>
+          </div>
+
+          {/* Card 1b: Pengaturan Buzzer & Variasi Nada Startup */}
+          <div className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4 sm:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                  <Volume2 className="h-4 w-4 shrink-0 text-teal-700" /> Buzzer &amp; Nada Startup
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Pilih variasi melodi saat alat dinyalakan (mengikuti pilot lamp), tes dulu sebelum disimpan.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {melodyOptions.map((m) => {
+                const selected = buzzerCfg.startup_melody === m.id;
+                return (
+                  <div
+                    key={m.id}
+                    onClick={() => setBuzzerCfg({ ...buzzerCfg, startup_melody: m.id })}
+                    className={`cursor-pointer rounded-xl border p-3 transition ${
+                      selected
+                        ? "border-teal-600 bg-teal-50/70 ring-2 ring-teal-200"
+                        : "border-slate-200 bg-slate-50/60 hover:border-slate-300"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900">{m.label}</span>
+                      <button
+                        type="button"
+                        disabled={testingBuzzer !== null}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setBuzzerCfg({ ...buzzerCfg, startup_melody: m.id });
+                          handleTestBuzzerMelody(m.id);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-teal-600 bg-white px-2.5 py-1 text-[11px] font-bold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
+                      >
+                        <Volume2 className="h-3 w-3" />
+                        {testingBuzzer === m.id ? "..." : "Tes"}
+                      </button>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-500">{m.desc}</p>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-2 text-xs">
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                <div>
+                  <div className="font-bold text-slate-800">Suara Alarm (Aliran Mati &amp; pH Kritis)</div>
+                  <div className="text-[11px] text-slate-500">Bip peringatan saat aliran berhenti atau pH di luar batas.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={buzzerCfg.alarm_buzzer_enabled}
+                  onChange={(e) =>
+                    setBuzzerCfg({ ...buzzerCfg, alarm_buzzer_enabled: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-teal-700"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                <div>
+                  <div className="font-bold text-slate-800">Bip Selesai Dosing</div>
+                  <div className="text-[11px] text-slate-500">1 bip singkat halus saat pompa selesai menyuntikkan nutrisi.</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={buzzerCfg.dosing_done_beep}
+                  onChange={(e) =>
+                    setBuzzerCfg({ ...buzzerCfg, dosing_done_beep: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-teal-700"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={testingBuzzer !== null}
+                  onClick={() => handleTestBuzzerPattern("hotspot_on")}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Tes Hotspot
+                </button>
+                <button
+                  type="button"
+                  disabled={testingBuzzer !== null}
+                  onClick={() => handleTestBuzzerPattern("alarm_flow")}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Tes Alarm Aliran
+                </button>
+                <button
+                  type="button"
+                  disabled={testingBuzzer !== null}
+                  onClick={() => handleTestBuzzerPattern("alarm_ph")}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Tes Alarm pH
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={savingBuzzer}
+                onClick={handleSaveBuzzer}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-800 disabled:bg-slate-300 sm:w-auto sm:py-2"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {savingBuzzer ? "Menyimpan..." : "Simpan Pengaturan Buzzer"}
               </button>
             </div>
           </div>
