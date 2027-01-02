@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -31,6 +31,23 @@ class AutoPermissionRequest(BaseModel):
     actor: str = Field(default="operator", min_length=1, max_length=64)
 
 
+class StageScheduleItem(BaseModel):
+    stage: Literal["semai", "adaptasi", "vegetatif", "pembesaran"]
+    days: int = Field(..., ge=0, le=180)
+    ph_min: float = Field(..., ge=3.5, le=8.5)
+    ph_max: float = Field(..., ge=4.0, le=9.0)
+    tds_min: float = Field(..., ge=0.0, le=3500.0)
+    tds_max: float = Field(..., ge=50.0, le=4000.0)
+
+    @model_validator(mode="after")
+    def validate_ranges(self) -> "StageScheduleItem":
+        if self.ph_min >= self.ph_max:
+            raise ValueError(f"ph_min fase {self.stage} harus lebih kecil dari ph_max")
+        if self.tds_min >= self.tds_max:
+            raise ValueError(f"tds_min fase {self.stage} harus lebih kecil dari tds_max")
+        return self
+
+
 class PlantProfileCreate(BaseModel):
     profile_id: str = Field(..., pattern=r"^[a-z0-9_-]{3,48}$")
     zone_id: str = Field(default="tank_A", min_length=1, max_length=32)
@@ -46,6 +63,9 @@ class PlantProfileCreate(BaseModel):
     tds_1_location: str = Field(default="Sisi masuk tandon", max_length=100)
     tds_2_location: str = Field(default="Sisi kembali tandon", max_length=100)
     mixing_wait_s: int = Field(default=120, ge=15, le=1800)
+    auto_cycle_enabled: bool = False
+    planted_at: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    stage_schedule: List[StageScheduleItem] = Field(default_factory=list)
     notes: str = Field(default="", max_length=500)
     actor: str = Field(default="operator", max_length=64)
 
@@ -55,6 +75,8 @@ class PlantProfileCreate(BaseModel):
             raise ValueError("ph_min harus lebih kecil dari ph_max")
         if self.tds_min >= self.tds_max:
             raise ValueError("tds_min harus lebih kecil dari tds_max")
+        if self.auto_cycle_enabled and not any(item.days > 0 for item in self.stage_schedule):
+            raise ValueError("Siklus otomatis memerlukan minimal 1 fase dengan durasi > 0 hari")
         return self
 
 
@@ -71,6 +93,9 @@ class PlantProfileUpdate(BaseModel):
     tds_1_location: Optional[str] = Field(default=None, max_length=100)
     tds_2_location: Optional[str] = Field(default=None, max_length=100)
     mixing_wait_s: Optional[int] = Field(default=None, ge=15, le=1800)
+    auto_cycle_enabled: Optional[bool] = None
+    planted_at: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    stage_schedule: Optional[List[StageScheduleItem]] = None
     notes: Optional[str] = Field(default=None, max_length=500)
     actor: str = Field(default="operator", max_length=64)
 

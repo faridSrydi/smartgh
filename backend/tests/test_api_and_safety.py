@@ -177,6 +177,59 @@ def test_plant_profile_crud_switch_stage_reset_and_delete(tmp_path: Path):
         remaining = client.get("/api/profiles").json()["items"]
         assert [p["profile_id"] for p in remaining] == ["pakcoy_prod"]
 
+        # Create a plant with Automatic Growth Cycle (HST) planted 15 days ago -> auto-selects vegetatif & 700-900 ppm!
+        from datetime import date, timedelta
+
+        planted_15_ago = (date.today() - timedelta(days=15)).isoformat()
+        sched = [
+            {"stage": "semai", "days": 7, "ph_min": 5.5, "ph_max": 6.5, "tds_min": 300, "tds_max": 450},
+            {"stage": "adaptasi", "days": 7, "ph_min": 5.5, "ph_max": 6.5, "tds_min": 500, "tds_max": 650},
+            {"stage": "vegetatif", "days": 10, "ph_min": 5.5, "ph_max": 6.5, "tds_min": 700, "tds_max": 900},
+            {"stage": "pembesaran", "days": 6, "ph_min": 5.5, "ph_max": 6.5, "tds_min": 900, "tds_max": 1100},
+        ]
+        r_auto = client.post(
+            "/api/profiles",
+            json={
+                "profile_id": "pakcoy_auto_hst",
+                "plant_name": "Pakcoy Auto",
+                "method": "DFT",
+                "stage": "semai",
+                "ph_min": 5.5,
+                "ph_max": 6.5,
+                "tds_min": 300,
+                "tds_max": 450,
+                "auto_cycle_enabled": True,
+                "planted_at": planted_15_ago,
+                "stage_schedule": sched,
+            },
+        )
+        assert r_auto.status_code == 201
+        body_auto = r_auto.json()
+        assert body_auto["auto_cycle_enabled"] is True
+        assert body_auto["stage"] == "vegetatif"
+        assert body_auto["tds_min"] == 700.0 and body_auto["tds_max"] == 900.0
+        assert body_auto["growth_cycle"]["current_day"] == 16
+        assert body_auto["growth_cycle"]["total_days"] == 30
+        assert body_auto["growth_cycle"]["ready_to_harvest"] is False
+
+        # Shift planted_at to 29 days ago -> auto-advances to pembesaran & ready_to_harvest=True!
+        planted_29_ago = (date.today() - timedelta(days=29)).isoformat()
+        r_harvest = client.put(
+            "/api/profiles/pakcoy_auto_hst",
+            json={"planted_at": planted_29_ago},
+        )
+        assert r_harvest.status_code == 200
+        h_body = r_harvest.json()
+        assert h_body["stage"] == "pembesaran"
+        assert h_body["tds_min"] == 900.0 and h_body["tds_max"] == 1100.0
+        assert h_body["growth_cycle"]["ready_to_harvest"] is True
+
+        # Clicking a manual stage on a scheduled profile auto-applies that stage's TDS targets
+        r_jump = client.put("/api/profiles/pakcoy_auto_hst", json={"stage": "adaptasi"})
+        assert r_jump.status_code == 200
+        assert r_jump.json()["stage"] == "adaptasi"
+        assert r_jump.json()["tds_min"] == 500.0 and r_jump.json()["tds_max"] == 650.0
+
         hist = client.get("/api/profiles/history").json()["items"]
         assert len(hist) >= 5
 

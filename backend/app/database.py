@@ -6,15 +6,131 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 from .config import DB_PATH
 
+STAGE_ORDER = ("semai", "adaptasi", "vegetatif", "pembesaran")
+
+DEFAULT_PAKCOY_SCHEDULE: List[Dict[str, Any]] = [
+    {"stage": "semai", "days": 7, "ph_min": 5.5, "ph_max": 6.5, "tds_min": 300.0, "tds_max": 450.0},
+    {"stage": "adaptasi", "days": 7, "ph_min": 5.5, "ph_max": 6.5, "tds_min": 500.0, "tds_max": 650.0},
+    {"stage": "vegetatif", "days": 10, "ph_min": 5.5, "ph_max": 6.5, "tds_min": 700.0, "tds_max": 900.0},
+    {"stage": "pembesaran", "days": 6, "ph_min": 5.5, "ph_max": 6.5, "tds_min": 900.0, "tds_max": 1100.0},
+]
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def local_today_date() -> date:
+    return datetime.now().date()
+
+
+def normalize_stage_schedule(raw: Any) -> List[Dict[str, Any]]:
+    """Normalize & order stage schedule entries into clean dicts."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    by_stage: Dict[str, Dict[str, Any]] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        st = str(item.get("stage") or "").strip().lower()
+        if st not in STAGE_ORDER:
+            continue
+        try:
+            days = max(0, min(180, int(item.get("days", 0))))
+            ph_min = float(item.get("ph_min", 5.5))
+            ph_max = float(item.get("ph_max", 6.5))
+            tds_min = float(item.get("tds_min", 500.0))
+            tds_max = float(item.get("tds_max", 800.0))
+        except (TypeError, ValueError):
+            continue
+        if ph_min >= ph_max or tds_min >= tds_max:
+            continue
+        by_stage[st] = {
+            "stage": st,
+            "days": days,
+            "ph_min": round(ph_min, 2),
+            "ph_max": round(ph_max, 2),
+            "tds_min": round(tds_min, 1),
+            "tds_max": round(tds_max, 1),
+        }
+    return [by_stage[s] for s in STAGE_ORDER if s in by_stage]
+
+
+def compute_growth_cycle(
+    auto_cycle_enabled: bool,
+    planted_at: Optional[str],
+    stage_schedule: List[Dict[str, Any]],
+    today: Optional[date] = None,
+) -> Optional[Dict[str, Any]]:
+    """Compute HST (Hari Setelah Tanam), progress %, harvest date, and expected stage."""
+    active_items = [s for s in stage_schedule if int(s.get("days", 0)) > 0]
+    if not active_items:
+        return None
+
+    ref_today = today or local_today_date()
+    try:
+        planted_date = date.fromisoformat(planted_at) if planted_at else ref_today
+    except ValueError:
+        planted_date = ref_today
+
+    timeline: List[Dict[str, Any]] = []
+    cursor = 1
+    for item in active_items:
+        d = int(item["days"])
+        start_day = cursor
+        end_day = cursor + d - 1
+        timeline.append(
+            {
+                **item,
+                "start_day": start_day,
+                "end_day": end_day,
+            }
+        )
+        cursor = end_day + 1
+
+    total_days = cursor - 1
+    days_elapsed = max(0, (ref_today - planted_date).days)
+    current_day = days_elapsed + 1  # HST 1 on planting day
+    progress_pct = min(100.0, round((current_day / max(total_days, 1)) * 100.0, 1))
+    days_remaining = max(0, total_days - current_day)
+    harvest_date = (planted_date + timedelta(days=max(total_days - 1, 0))).isoformat()
+    ready_to_harvest = current_day >= total_days
+
+    expected = timeline[-1]
+    for st in timeline:
+        if st["start_day"] <= current_day <= st["end_day"]:
+            expected = st
+            break
+
+    return {
+        "enabled": bool(auto_cycle_enabled),
+        "planted_at": planted_date.isoformat(),
+        "current_day": current_day,
+        "total_days": total_days,
+        "days_remaining": days_remaining,
+        "progress_pct": progress_pct,
+        "harvest_date": harvest_date,
+        "ready_to_harvest": ready_to_harvest,
+        "expected_stage": expected["stage"],
+        "expected_targets": {
+            "ph_min": expected["ph_min"],
+            "ph_max": expected["ph_max"],
+            "tds_min": expected["tds_min"],
+            "tds_max": expected["tds_max"],
+        },
+        "stages": timeline,
+    }
 
 
 class Database:
@@ -148,6 +264,9 @@ class Database:
                     is_active INTEGER NOT NULL DEFAULT 0,
                     dosing_mode TEXT NOT NULL DEFAULT 'monitoring_only',
                     auto_dosing_permitted INTEGER NOT NULL DEFAULT 0,
+                    auto_cycle_enabled INTEGER NOT NULL DEFAULT 0,
+                    planted_at TEXT,
+                    stage_schedule_json TEXT NOT NULL DEFAULT '[]',
                     notes TEXT DEFAULT '',
                     updated_at TEXT NOT NULL,
                     is_simulation INTEGER NOT NULL DEFAULT 0
@@ -245,6 +364,15 @@ class Database:
                 if "is_simulation" not in cols:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN is_simulation INTEGER NOT NULL DEFAULT 0")
 
+            # Idempotent migration for Automatic Growth Cycle (HST) fields on plant_profiles
+            profile_cols = {r["name"] for r in conn.execute("PRAGMA table_info(plant_profiles)").fetchall()}
+            if "auto_cycle_enabled" not in profile_cols:
+                conn.execute("ALTER TABLE plant_profiles ADD COLUMN auto_cycle_enabled INTEGER NOT NULL DEFAULT 0")
+            if "planted_at" not in profile_cols:
+                conn.execute("ALTER TABLE plant_profiles ADD COLUMN planted_at TEXT")
+            if "stage_schedule_json" not in profile_cols:
+                conn.execute("ALTER TABLE plant_profiles ADD COLUMN stage_schedule_json TEXT NOT NULL DEFAULT '[]'")
+
             # Idempotent migration for proposal LCA target thresholds & FU2/predictive/validation fields
             lca_cols = {r["name"] for r in conn.execute("PRAGMA table_info(lca_factors)").fetchall()}
             if "gwp_target_kg_co2e_per_kg" not in lca_cols:
@@ -292,14 +420,17 @@ class Database:
                 "SELECT COUNT(*) AS cnt FROM plant_profiles WHERE is_simulation = 1"
             ).fetchone()["cnt"]
             if sim_profiles_cnt == 0:
+                sim_planted = (local_today_date() - timedelta(days=16)).isoformat()
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO plant_profiles (
                         profile_id, zone_id, plant_name, variety, method, stage,
                         ph_min, ph_max, tds_min, tds_max, tds_scale,
                         tds_1_location, tds_2_location, mixing_wait_s,
-                        is_active, dosing_mode, auto_dosing_permitted, notes, updated_at, is_simulation
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                        is_active, dosing_mode, auto_dosing_permitted,
+                        auto_cycle_enabled, planted_at, stage_schedule_json,
+                        notes, updated_at, is_simulation
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1)
                     """,
                     (
                         "sim_pakcoy",
@@ -310,8 +441,8 @@ class Database:
                         "vegetatif",
                         5.5,
                         6.5,
-                        600.0,
-                        850.0,
+                        700.0,
+                        900.0,
                         500,
                         "Sisi masuk tandon A",
                         "Sisi kembali tandon A",
@@ -319,7 +450,9 @@ class Database:
                         1,
                         "monitoring_only",
                         0,
-                        "Contoh tanaman simulasi 1: Pakcoy hidroponik DFT.",
+                        sim_planted,
+                        json.dumps(DEFAULT_PAKCOY_SCHEDULE),
+                        "Contoh tanaman simulasi 1: Pakcoy hidroponik DFT (Siklus Otomatis 30 hari).",
                         now,
                     ),
                 )
@@ -887,14 +1020,80 @@ class Database:
             )
             return cur.rowcount
 
-    # ---------- Plant Profiles (Bab 7.7) ----------
+    # ---------- Plant Profiles (Bab 7.7 + Automatic Growth Cycle HST) ----------
+    def _maybe_sync_auto_cycle(self, profile: Dict[str, Any]) -> Dict[str, Any]:
+        """Auto-advance stage & pH/TDS targets when auto_cycle_enabled crosses into a new HST stage."""
+        if not profile.get("auto_cycle_enabled"):
+            return profile
+        gc = profile.get("growth_cycle")
+        if not gc:
+            return profile
+        exp_stage = gc["expected_stage"]
+        exp_t = gc["expected_targets"]
+        needs_sync = (
+            profile["stage"] != exp_stage
+            or abs(float(profile["ph_min"]) - float(exp_t["ph_min"])) > 1e-4
+            or abs(float(profile["ph_max"]) - float(exp_t["ph_max"])) > 1e-4
+            or abs(float(profile["tds_min"]) - float(exp_t["tds_min"])) > 1e-3
+            or abs(float(profile["tds_max"]) - float(exp_t["tds_max"])) > 1e-3
+        )
+        if not needs_sync:
+            return profile
+
+        now = utc_now_iso()
+        sim_flag = int(bool(profile.get("is_simulation", False)))
+        before_snap = {
+            "stage": profile["stage"],
+            "ph_min": profile["ph_min"],
+            "ph_max": profile["ph_max"],
+            "tds_min": profile["tds_min"],
+            "tds_max": profile["tds_max"],
+        }
+        after_snap = {
+            "stage": exp_stage,
+            "ph_min": float(exp_t["ph_min"]),
+            "ph_max": float(exp_t["ph_max"]),
+            "tds_min": float(exp_t["tds_min"]),
+            "tds_max": float(exp_t["tds_max"]),
+            "hst_day": gc["current_day"],
+        }
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE plant_profiles
+                SET stage = ?, ph_min = ?, ph_max = ?, tds_min = ?, tds_max = ?, updated_at = ?
+                WHERE profile_id = ?
+                """,
+                (
+                    exp_stage,
+                    float(exp_t["ph_min"]),
+                    float(exp_t["ph_max"]),
+                    float(exp_t["tds_min"]),
+                    float(exp_t["tds_max"]),
+                    now,
+                    profile["profile_id"],
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO profile_history (timestamp, profile_id, actor, action, before_json, after_json, is_simulation)
+                VALUES (?, ?, 'auto_cycle', 'auto_advance_stage', ?, ?, ?)
+                """,
+                (now, profile["profile_id"], json.dumps(before_snap), json.dumps(after_snap), sim_flag),
+            )
+            row = conn.execute(
+                "SELECT * FROM plant_profiles WHERE profile_id = ?", (profile["profile_id"],)
+            ).fetchone()
+        return self._format_profile(row) if row else profile
+
     def list_profiles(self, is_simulation: bool = False) -> List[Dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM plant_profiles WHERE is_simulation = ? ORDER BY is_active DESC, plant_name ASC",
                 (int(is_simulation),),
             ).fetchall()
-        return [self._format_profile(r) for r in rows]
+        formatted = [self._format_profile(r) for r in rows]
+        return [self._maybe_sync_auto_cycle(p) if p.get("auto_cycle_enabled") else p for p in formatted]
 
     def get_active_profile(self, zone_id: str = "tank_A", is_simulation: bool = False) -> Optional[Dict[str, Any]]:
         with self.connect() as conn:
@@ -902,7 +1101,9 @@ class Database:
                 "SELECT * FROM plant_profiles WHERE zone_id = ? AND is_active = 1 AND is_simulation = ? LIMIT 1",
                 (zone_id, int(is_simulation)),
             ).fetchone()
-        return self._format_profile(row) if row else None
+        if not row:
+            return None
+        return self._maybe_sync_auto_cycle(self._format_profile(row))
 
     def get_profile(self, profile_id: str) -> Optional[Dict[str, Any]]:
         with self.connect() as conn:
@@ -916,6 +1117,25 @@ class Database:
         now = utc_now_iso()
         sim_flag = int(is_simulation)
         zone_id = data.get("zone_id", "tank_A")
+        auto_cycle = bool(data.get("auto_cycle_enabled", False))
+        schedule = normalize_stage_schedule(data.get("stage_schedule", []))
+        planted_at = data.get("planted_at") or (local_today_date().isoformat() if auto_cycle else None)
+
+        stage = data.get("stage", "semai")
+        ph_min = float(data["ph_min"])
+        ph_max = float(data["ph_max"])
+        tds_min = float(data["tds_min"])
+        tds_max = float(data["tds_max"])
+
+        if auto_cycle and schedule:
+            gc = compute_growth_cycle(True, planted_at, schedule)
+            if gc:
+                stage = gc["expected_stage"]
+                ph_min = float(gc["expected_targets"]["ph_min"])
+                ph_max = float(gc["expected_targets"]["ph_max"])
+                tds_min = float(gc["expected_targets"]["tds_min"])
+                tds_max = float(gc["expected_targets"]["tds_max"])
+
         with self.connect() as conn:
             # Auto-activate first profile created when zone has no active plant yet
             has_active = conn.execute(
@@ -929,8 +1149,10 @@ class Database:
                     profile_id, zone_id, plant_name, variety, method, stage,
                     ph_min, ph_max, tds_min, tds_max, tds_scale,
                     tds_1_location, tds_2_location, mixing_wait_s,
-                    is_active, dosing_mode, auto_dosing_permitted, notes, updated_at, is_simulation
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'monitoring_only', 0, ?, ?, ?)
+                    is_active, dosing_mode, auto_dosing_permitted,
+                    auto_cycle_enabled, planted_at, stage_schedule_json,
+                    notes, updated_at, is_simulation
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'monitoring_only', 0, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["profile_id"],
@@ -938,16 +1160,19 @@ class Database:
                     data["plant_name"],
                     data.get("variety", ""),
                     data.get("method", "DFT"),
-                    data.get("stage", "semai"),
-                    float(data["ph_min"]),
-                    float(data["ph_max"]),
-                    float(data["tds_min"]),
-                    float(data["tds_max"]),
+                    stage,
+                    ph_min,
+                    ph_max,
+                    tds_min,
+                    tds_max,
                     int(data.get("tds_scale", 500)),
                     data.get("tds_1_location", "Sisi masuk tandon"),
                     data.get("tds_2_location", "Sisi kembali tandon"),
                     int(data.get("mixing_wait_s", 120)),
                     initial_active,
+                    int(auto_cycle),
+                    planted_at,
+                    json.dumps(schedule),
                     data.get("notes", ""),
                     now,
                     sim_flag,
@@ -973,10 +1198,52 @@ class Database:
         merged = {**before, **updates}
         sim_flag = int(bool(before.get("is_simulation", False)))
 
-        # Bab 7.7.C & 15.5 Scenario 5: Changing stage reverts dosing to monitoring_only for safety
-        if "stage" in updates and updates["stage"] != before["stage"]:
+        schedule = (
+            normalize_stage_schedule(updates["stage_schedule"])
+            if "stage_schedule" in updates
+            else before.get("stage_schedule", [])
+        )
+        auto_cycle = bool(merged.get("auto_cycle_enabled", False))
+        planted_at = merged.get("planted_at")
+        if auto_cycle and not planted_at:
+            planted_at = local_today_date().isoformat()
+        merged["stage_schedule"] = schedule
+        merged["auto_cycle_enabled"] = auto_cycle
+        merged["planted_at"] = planted_at
+
+        # Manual stage change: auto-apply stage's pH/TDS recipe if schedule has it, and align planted_at if auto_cycle is ON
+        stage_changed_manually = "stage" in updates and updates["stage"] != before["stage"]
+        if stage_changed_manually:
+            # Bab 7.7.C & 15.5 Scenario 5: Changing stage manually reverts dosing to monitoring_only for safety
             merged["dosing_mode"] = "monitoring_only"
             merged["auto_dosing_permitted"] = False
+            gc_ref = compute_growth_cycle(auto_cycle, planted_at, schedule)
+            matched_stage = next((s for s in schedule if s["stage"] == updates["stage"]), None)
+            if matched_stage:
+                if "ph_min" not in updates:
+                    merged["ph_min"] = matched_stage["ph_min"]
+                if "ph_max" not in updates:
+                    merged["ph_max"] = matched_stage["ph_max"]
+                if "tds_min" not in updates:
+                    merged["tds_min"] = matched_stage["tds_min"]
+                if "tds_max" not in updates:
+                    merged["tds_max"] = matched_stage["tds_max"]
+            if auto_cycle and gc_ref and "planted_at" not in updates:
+                tl_item = next((s for s in gc_ref["stages"] if s["stage"] == updates["stage"]), None)
+                if tl_item:
+                    merged["planted_at"] = (
+                        local_today_date() - timedelta(days=int(tl_item["start_day"]) - 1)
+                    ).isoformat()
+        elif auto_cycle and schedule and (
+            "auto_cycle_enabled" in updates or "planted_at" in updates or "stage_schedule" in updates
+        ):
+            gc_now = compute_growth_cycle(True, merged["planted_at"], schedule)
+            if gc_now:
+                merged["stage"] = gc_now["expected_stage"]
+                merged["ph_min"] = float(gc_now["expected_targets"]["ph_min"])
+                merged["ph_max"] = float(gc_now["expected_targets"]["ph_max"])
+                merged["tds_min"] = float(gc_now["expected_targets"]["tds_min"])
+                merged["tds_max"] = float(gc_now["expected_targets"]["tds_max"])
 
         with self.connect() as conn:
             conn.execute(
@@ -985,7 +1252,9 @@ class Database:
                 SET plant_name = ?, variety = ?, method = ?, stage = ?,
                     ph_min = ?, ph_max = ?, tds_min = ?, tds_max = ?, tds_scale = ?,
                     tds_1_location = ?, tds_2_location = ?, mixing_wait_s = ?,
-                    dosing_mode = ?, auto_dosing_permitted = ?, notes = ?, updated_at = ?
+                    dosing_mode = ?, auto_dosing_permitted = ?,
+                    auto_cycle_enabled = ?, planted_at = ?, stage_schedule_json = ?,
+                    notes = ?, updated_at = ?
                 WHERE profile_id = ?
                 """,
                 (
@@ -1003,6 +1272,9 @@ class Database:
                     int(merged["mixing_wait_s"]),
                     merged["dosing_mode"],
                     int(bool(merged["auto_dosing_permitted"])),
+                    int(bool(merged["auto_cycle_enabled"])),
+                    merged["planted_at"],
+                    json.dumps(schedule),
                     merged["notes"],
                     now,
                     profile_id,
@@ -1086,6 +1358,13 @@ class Database:
         d["is_active"] = bool(d["is_active"])
         d["auto_dosing_permitted"] = bool(d["auto_dosing_permitted"])
         d["is_simulation"] = bool(d.get("is_simulation", 0))
+        d["auto_cycle_enabled"] = bool(d.get("auto_cycle_enabled", 0))
+        d["planted_at"] = d.get("planted_at") or None
+        schedule = normalize_stage_schedule(d.pop("stage_schedule_json", "[]"))
+        d["stage_schedule"] = schedule
+        d["growth_cycle"] = compute_growth_cycle(
+            d["auto_cycle_enabled"], d["planted_at"], schedule
+        )
         return d
 
     # ---------- Calibrations ----------

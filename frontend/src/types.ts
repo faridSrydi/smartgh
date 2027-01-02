@@ -54,6 +54,39 @@ export interface PumpState {
   updated_at: string | null;
 }
 
+export interface StageScheduleItem {
+  stage: "semai" | "adaptasi" | "vegetatif" | "pembesaran";
+  days: number;
+  ph_min: number;
+  ph_max: number;
+  tds_min: number;
+  tds_max: number;
+}
+
+export interface GrowthCycleStageTimeline extends StageScheduleItem {
+  start_day: number;
+  end_day: number;
+}
+
+export interface GrowthCycleStatus {
+  enabled: boolean;
+  planted_at: string;
+  current_day: number;
+  total_days: number;
+  days_remaining: number;
+  progress_pct: number;
+  harvest_date: string;
+  ready_to_harvest: boolean;
+  expected_stage: PlantProfile["stage"];
+  expected_targets: {
+    ph_min: number;
+    ph_max: number;
+    tds_min: number;
+    tds_max: number;
+  };
+  stages: GrowthCycleStageTimeline[];
+}
+
 export interface PlantProfile {
   profile_id: string;
   zone_id: string;
@@ -72,6 +105,10 @@ export interface PlantProfile {
   is_active: boolean;
   dosing_mode: "monitoring_only" | "manual" | "semi_auto" | "auto";
   auto_dosing_permitted: boolean;
+  auto_cycle_enabled?: boolean;
+  planted_at?: string | null;
+  stage_schedule?: StageScheduleItem[];
+  growth_cycle?: GrowthCycleStatus | null;
   notes: string;
   updated_at: string;
 }

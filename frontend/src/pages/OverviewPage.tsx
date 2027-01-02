@@ -287,6 +287,34 @@ export function OverviewPage({ snapshot, onNavigate }: Props) {
             <ChevronRight className="h-5 w-5 text-white/50" />
           </button>
 
+          {profile?.auto_cycle_enabled && profile.growth_cycle && (
+            <div className="mt-4 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-white/90">
+                  Siklus Otomatis • Hari ke-{profile.growth_cycle.current_day} dari{" "}
+                  {profile.growth_cycle.total_days}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    profile.growth_cycle.ready_to_harvest
+                      ? "bg-lime text-pine"
+                      : "bg-white/10 text-white/80"
+                  }`}
+                >
+                  {profile.growth_cycle.ready_to_harvest
+                    ? "Siap Panen!"
+                    : `${profile.growth_cycle.days_remaining} hr lagi panen`}
+                </span>
+              </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                <div
+                  className="h-full rounded-full bg-lime transition-all duration-500"
+                  style={{ width: `${profile.growth_cycle.progress_pct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           <div className="mt-6 space-y-5">
             <RangeBar
               label="pH Larutan"

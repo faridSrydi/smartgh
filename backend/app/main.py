@@ -708,6 +708,13 @@ def create_app(db_path: Path = DB_PATH, start_mqtt: bool = True, require_auth: b
             raise HTTPException(status_code=400, detail="ph_min harus lebih kecil dari ph_max")
         if tds_min >= tds_max:
             raise HTTPException(status_code=400, detail="tds_min harus lebih kecil dari tds_max")
+        next_auto = updates.get("auto_cycle_enabled", existing.get("auto_cycle_enabled", False))
+        next_sched = updates.get("stage_schedule", existing.get("stage_schedule", []))
+        if next_auto and not any(int(s.get("days", 0)) > 0 for s in next_sched):
+            raise HTTPException(
+                status_code=400,
+                detail="Siklus otomatis memerlukan minimal 1 fase dengan durasi > 0 hari.",
+            )
         action = "change_stage" if "stage" in updates and updates["stage"] != existing["stage"] else "update_profile"
         updated = db.update_profile(profile_id, updates, actor=req.actor, action=action)
         state.broadcast_threadsafe("profile_updated", updated or {})
